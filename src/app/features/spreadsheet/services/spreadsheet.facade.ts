@@ -398,11 +398,13 @@ export class SpreadsheetFacade {
   }
 
   async importCsv(file: File): Promise<void> {
-    this.restore(this.csv.import(await file.text(), this.activeSheet().id));
+    this.commitPendingEditIfNeeded();
+    this.restore(this.csv.import(await file.text()));
     this.status.set(`CSV импортирован: ${file.name}`);
   }
 
   async importXlsx(file: File): Promise<void> {
+    this.commitPendingEditIfNeeded();
     const xlsx = await this.loadXlsxAdapter();
     this.restore(xlsx.import(await file.arrayBuffer()));
     this.status.set(`XLSX импортирован: ${file.name}`);

@@ -1,11 +1,10 @@
-import { SerializedWorkbook, WorksheetId } from '../models/spreadsheet.types';
+import { SerializedWorkbook } from '../models/spreadsheet.types';
 import { SpreadsheetEngineImpl } from '../engine/spreadsheet-engine';
-import { formatCellAddress } from '../utils/cell-address.util';
 
 export class CsvAdapter {
-  import(csvText: string, targetSheetId?: WorksheetId): SerializedWorkbook {
+  import(csvText: string): SerializedWorkbook {
     const engine = new SpreadsheetEngineImpl();
-    const sheetId = targetSheetId ?? engine.getWorkbookSnapshot().activeSheetId;
+    const sheetId = engine.getWorkbookSnapshot().activeSheetId;
     engine.pasteTsv(sheetId, 'A1', this.csvToTsv(csvText));
     return engine.serialize();
   }
@@ -94,4 +93,3 @@ function escapeCsv(value: string): string {
   }
   return value;
 }
-
