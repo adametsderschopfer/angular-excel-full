@@ -1,12 +1,13 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { FormulaBarComponent } from './formula-bar.component';
 import { SpreadsheetGridComponent } from './spreadsheet-grid.component';
+import { SpreadsheetMenuComponent } from './spreadsheet-menu.component';
 import { SpreadsheetToolbarComponent } from './spreadsheet-toolbar.component';
 import { SpreadsheetFacade } from '../services/spreadsheet.facade';
 
 @Component({
   selector: 'app-spreadsheet-workspace',
-  imports: [FormulaBarComponent, SpreadsheetGridComponent, SpreadsheetToolbarComponent],
+  imports: [FormulaBarComponent, SpreadsheetGridComponent, SpreadsheetMenuComponent, SpreadsheetToolbarComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="workspace">
@@ -18,27 +19,15 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
           </div>
         </div>
 
-        <div class="titlebar__actions">
-          <button type="button" class="titlebar__action" (click)="facade.saveNow()">Save</button>
-          <button type="button" class="titlebar__action" (click)="downloadCsv()">CSV</button>
-          <button type="button" class="titlebar__action" (click)="downloadXlsx()">XLSX</button>
-        </div>
+        <span class="titlebar__status">{{ facade.status() }}</span>
       </header>
 
+      <app-spreadsheet-menu />
       <app-spreadsheet-toolbar />
       <app-formula-bar />
       <app-spreadsheet-grid />
 
       <footer class="sheetbar">
-        <label class="sheetbar__upload">
-          <input type="file" accept=".csv" (change)="importCsv($event)" />
-          Import CSV
-        </label>
-        <label class="sheetbar__upload">
-          <input type="file" accept=".xlsx,.xlsm,.xls" (change)="importXlsx($event)" />
-          Import XLSX
-        </label>
-
         <div class="sheetbar__tabs">
           @for (sheet of facade.summary().sheets; track sheet.id) {
             <button
@@ -70,7 +59,7 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
 
       .workspace {
         display: grid;
-        grid-template-rows: 48px auto auto minmax(0, 1fr) 38px;
+        grid-template-rows: 48px 34px auto auto minmax(0, 1fr) 38px;
         height: 100%;
         background: #ffffff;
       }
@@ -110,7 +99,7 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
         font: 600 0.9rem/1.1 'Segoe UI', sans-serif;
       }
 
-      .titlebar__actions,
+      .titlebar__status,
       .sheetbar__tabs,
       .sheetbar__status {
         display: flex;
@@ -118,9 +107,7 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
         gap: 6px;
       }
 
-      .titlebar__action,
-      .sheetbar__tab,
-      .sheetbar__upload {
+      .sheetbar__tab {
         height: 28px;
         border: 1px solid transparent;
         border-radius: 3px;
@@ -130,14 +117,14 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
         font: 600 0.78rem/1 'Segoe UI', sans-serif;
       }
 
-      .titlebar__action {
-        background: rgba(255, 255, 255, 0.12);
-        color: #ffffff;
+      .titlebar__status {
+        font: 400 0.76rem/1 'Segoe UI', sans-serif;
+        opacity: 0.92;
       }
 
       .sheetbar {
         display: grid;
-        grid-template-columns: auto 1fr auto;
+        grid-template-columns: 1fr auto;
         align-items: center;
         gap: 12px;
         min-height: 0;
@@ -152,8 +139,7 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
         min-width: 0;
       }
 
-      .sheetbar__tab,
-      .sheetbar__upload {
+      .sheetbar__tab {
         border-color: #c5c5c5;
         background: #ffffff;
         color: #222222;
@@ -169,10 +155,6 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
         padding: 0;
       }
 
-      .sheetbar__upload input {
-        display: none;
-      }
-
       .sheetbar__status {
         font: 400 0.74rem/1 'Segoe UI', sans-serif;
         color: #666666;
@@ -182,35 +164,4 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
 })
 export class SpreadsheetWorkspaceComponent {
   readonly facade = inject(SpreadsheetFacade);
-
-  async importCsv(event: Event): Promise<void> {
-    const file = (event.target as HTMLInputElement).files?.[0];
-    if (file) {
-      await this.facade.importCsv(file);
-    }
-  }
-
-  async importXlsx(event: Event): Promise<void> {
-    const file = (event.target as HTMLInputElement).files?.[0];
-    if (file) {
-      await this.facade.importXlsx(file);
-    }
-  }
-
-  downloadCsv(): void {
-    this.downloadBlob(this.facade.exportCsv(), `${this.facade.summary().name}.csv`);
-  }
-
-  async downloadXlsx(): Promise<void> {
-    this.downloadBlob(await this.facade.exportXlsx(), `${this.facade.summary().name}.xlsx`);
-  }
-
-  private downloadBlob(blob: Blob, filename: string): void {
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.click();
-    URL.revokeObjectURL(url);
-  }
 }

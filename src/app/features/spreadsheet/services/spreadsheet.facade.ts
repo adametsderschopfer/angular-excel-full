@@ -1,4 +1,4 @@
-import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, effect, inject, signal } from '@angular/core';
 import { Subject, debounceTime } from 'rxjs';
 import {
   CellSnapshot,
@@ -6,14 +6,28 @@ import {
   CURRENT_WORKBOOK_VERSION,
   SerializedWorkbook,
   WorkbookSummary,
+  WorksheetId,
 } from '../../../core/spreadsheet/models/spreadsheet.types';
 import { SpreadsheetEngine, SpreadsheetEngineImpl } from '../../../core/spreadsheet/engine/spreadsheet-engine';
 import { CsvAdapter } from '../../../core/spreadsheet/io/csv.adapter';
 import { IndexedDbWorkbookRepository } from '../../../core/spreadsheet/io/indexeddb-workbook.repository';
 import { formatCellAddress } from '../../../core/spreadsheet/utils/cell-address.util';
 import { SelectionModel } from '../state/selection-model';
+import {
+  FunctionSuggestion,
+  applyFunctionSuggestion,
+  buildFunctionSuggestions,
+} from '../utils/function-autocomplete.util';
 import { GridViewportService } from './grid-viewport.service';
 import { UndoRedoService } from './undo-redo.service';
+
+interface EditTarget {
+  sheetId: WorksheetId;
+  row: number;
+  col: number;
+}
+
+type EditingSurface = 'grid' | 'formula';
 
 @Injectable({ providedIn: 'root' })
 export class SpreadsheetFacade {
@@ -29,7 +43,11 @@ export class SpreadsheetFacade {
   readonly summary = signal<WorkbookSummary>(this.engine().getWorkbookSummary());
   readonly revision = signal(0);
   readonly editing = signal(false);
+  readonly editingSurface = signal<EditingSurface>('grid');
   readonly editorValue = signal('');
+  readonly editorCursor = signal(0);
+  readonly editTarget = signal<EditTarget | null>(null);
+  readonly activeFunctionSuggestionIndex = signal(0);
   readonly isLoading = signal(false);
   readonly status = signal('Client-side spreadsheet engine ready');
 
@@ -46,6 +64,9 @@ export class SpreadsheetFacade {
     return this.engine().getCellByCoords(this.activeSheet().id, active.row, active.col);
   });
   readonly activeCellStyle = computed(() => this.activeCell().style);
+  readonly functionSuggestions = computed<FunctionSuggestion[]>(() =>
+    buildFunctionSuggestions(this.editorValue(), this.editorCursor(), this.engine().listFunctions()),
+  );
 
   constructor() {
     this.attachEngine(this.engine());
@@ -53,6 +74,7 @@ export class SpreadsheetFacade {
       void this.repository.save(workbook);
     });
     this.destroyRef.onDestroy(() => this.autosave$.complete());
+    this.syncFunctionSuggestionSelection();
     void this.bootstrap();
   }
 
@@ -67,6 +89,7 @@ export class SpreadsheetFacade {
   }
 
   selectCell(row: number, col: number, extend = false): void {
+    this.commitPendingEditIfNeeded();
     if (extend) {
       this.selection.extendTo(row, col);
     } else {
@@ -74,48 +97,95 @@ export class SpreadsheetFacade {
     }
     if (!this.editing()) {
       this.editorValue.set(this.cellAt(row, col).rawInput);
+      this.editorCursor.set(this.editorValue().length);
     }
   }
 
   selectRow(row: number): void {
+    this.commitPendingEditIfNeeded();
     this.selection.selectRow(row, this.activeSheet().colCount);
     if (!this.editing()) {
       this.editorValue.set(this.cellAt(row, 0).rawInput);
+      this.editorCursor.set(this.editorValue().length);
     }
   }
 
   selectColumn(col: number): void {
+    this.commitPendingEditIfNeeded();
     this.selection.selectColumn(col, this.activeSheet().rowCount);
     if (!this.editing()) {
       this.editorValue.set(this.cellAt(0, col).rawInput);
+      this.editorCursor.set(this.editorValue().length);
     }
   }
 
   selectAll(): void {
+    this.commitPendingEditIfNeeded();
     this.selection.selectAll(this.activeSheet().rowCount, this.activeSheet().colCount);
     if (!this.editing()) {
       this.editorValue.set(this.cellAt(0, 0).rawInput);
+      this.editorCursor.set(this.editorValue().length);
     }
   }
 
-  startEdit(seed?: string): void {
+  startEdit(seed?: string, surface: EditingSurface = 'grid'): void {
+    const active = this.selection.activeCell();
+    const currentTarget = this.editTarget();
+    if (
+      this.editing() &&
+      currentTarget &&
+      currentTarget.sheetId === this.activeSheet().id &&
+      currentTarget.row === active.row &&
+      currentTarget.col === active.col &&
+      this.editingSurface() === surface &&
+      seed === undefined
+    ) {
+      return;
+    }
+
     this.editing.set(true);
-    this.editorValue.set(seed ?? this.activeCell().rawInput);
+    this.editingSurface.set(surface);
+    this.editTarget.set({
+      sheetId: this.activeSheet().id,
+      row: active.row,
+      col: active.col,
+    });
+    const nextValue = seed ?? this.activeCell().rawInput;
+    this.editorValue.set(nextValue);
+    this.editorCursor.set(nextValue.length);
   }
 
-  updateEditorValue(value: string): void {
+  updateEditorValue(value: string, cursor = value.length): void {
     this.editorValue.set(value);
+    this.editorCursor.set(cursor);
+    this.activeFunctionSuggestionIndex.set(0);
+  }
+
+  updateEditorCursor(cursor: number): void {
+    this.editorCursor.set(cursor);
   }
 
   cancelEdit(): void {
     this.editing.set(false);
+    this.editingSurface.set('grid');
+    this.editTarget.set(null);
     this.editorValue.set(this.activeCell().rawInput);
+    this.editorCursor.set(this.editorValue().length);
   }
 
   commitEditorValue(nextValue = this.editorValue()): void {
-    const address = this.activeCellAddress();
+    if (!this.editing() && !this.editTarget()) {
+      return;
+    }
+
+    const target = this.editTarget() ?? {
+      sheetId: this.activeSheet().id,
+      row: this.selection.activeCell().row,
+      col: this.selection.activeCell().col,
+    };
+    const address = formatCellAddress(target.row, target.col);
     const before = this.engine().serialize();
-    this.engine().setCellInput(this.activeSheet().id, address, nextValue);
+    this.engine().setCellInput(target.sheetId, address, nextValue);
     const after = this.engine().serialize();
     this.history.record({
       label: `Изменение ${address}`,
@@ -123,14 +193,65 @@ export class SpreadsheetFacade {
       redo: () => this.restore(after, false),
     });
     this.editing.set(false);
+    this.editingSurface.set('grid');
+    this.editTarget.set(null);
+    this.editorCursor.set(nextValue.length);
+    this.activeFunctionSuggestionIndex.set(0);
     this.refreshSummary();
   }
 
   moveSelection(rowDelta: number, colDelta: number, extend = false): void {
+    this.commitPendingEditIfNeeded();
     this.selection.move(rowDelta, colDelta, this.activeSheet().rowCount, this.activeSheet().colCount, extend);
     if (!this.editing()) {
       this.editorValue.set(this.activeCell().rawInput);
+      this.editorCursor.set(this.editorValue().length);
     }
+  }
+
+  moveFunctionSuggestion(delta: number): boolean {
+    const suggestions = this.functionSuggestions();
+    if (suggestions.length === 0) {
+      return false;
+    }
+
+    const nextIndex = (this.activeFunctionSuggestionIndex() + delta + suggestions.length) % suggestions.length;
+    this.activeFunctionSuggestionIndex.set(nextIndex);
+    return true;
+  }
+
+  applyFunctionSuggestionByIndex(index = this.activeFunctionSuggestionIndex()): number | null {
+    const suggestion = this.functionSuggestions()[index];
+    if (!suggestion) {
+      return null;
+    }
+
+    const applied = applyFunctionSuggestion(this.editorValue(), this.editorCursor(), suggestion.name);
+    if (!applied) {
+      return null;
+    }
+
+    this.editorValue.set(applied.value);
+    this.editorCursor.set(applied.cursor);
+    this.activeFunctionSuggestionIndex.set(0);
+    return applied.cursor;
+  }
+
+  createWorkbook(): void {
+    this.commitPendingEditIfNeeded();
+    const engine = new SpreadsheetEngineImpl();
+    const freshWorkbook = engine.serialize();
+    freshWorkbook.name = `Workbook ${new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`;
+    this.history.clear();
+    this.editing.set(false);
+    this.editingSurface.set('grid');
+    this.editTarget.set(null);
+    this.editorValue.set('');
+    this.editorCursor.set(0);
+    this.activeFunctionSuggestionIndex.set(0);
+    this.selection.setActive(0, 0);
+    this.restore(freshWorkbook);
+    this.status.set('Создана новая таблица');
   }
 
   copySelectionAsTsv(): string {
@@ -288,16 +409,19 @@ export class SpreadsheetFacade {
   }
 
   async saveNow(): Promise<void> {
+    this.commitPendingEditIfNeeded();
     await this.repository.save(this.engine().serialize());
     this.status.set('Workbook сохранён в IndexedDB');
   }
 
   setActiveSheet(sheetId: string): void {
+    this.commitPendingEditIfNeeded();
     this.engine().setActiveSheet(sheetId);
     this.refreshSummary(false);
   }
 
   addSheet(): void {
+    this.commitPendingEditIfNeeded();
     const id = this.engine().addSheet(`Sheet${this.summary().sheets.length + 1}`);
     this.refreshSummary();
     this.setActiveSheet(id);
@@ -361,6 +485,7 @@ export class SpreadsheetFacade {
     this.revision.update((value) => value + 1);
     if (!this.editing()) {
       this.editorValue.set(this.activeCell().rawInput);
+      this.editorCursor.set(this.editorValue().length);
     }
     if (autosave) {
       this.autosave$.next(this.engine().serialize());
@@ -375,5 +500,21 @@ export class SpreadsheetFacade {
   private async loadXlsxAdapter() {
     const module = await import('../../../core/spreadsheet/io/xlsx.adapter');
     return new module.XlsxAdapter();
+  }
+
+  private commitPendingEditIfNeeded(): void {
+    if (this.editing()) {
+      this.commitEditorValue();
+    }
+  }
+
+  private syncFunctionSuggestionSelection(): void {
+    effect(() => {
+      const suggestions = this.functionSuggestions();
+      const nextIndex = Math.min(this.activeFunctionSuggestionIndex(), Math.max(0, suggestions.length - 1));
+      if (nextIndex !== this.activeFunctionSuggestionIndex()) {
+        this.activeFunctionSuggestionIndex.set(nextIndex);
+      }
+    });
   }
 }

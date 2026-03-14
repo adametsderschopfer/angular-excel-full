@@ -13,6 +13,7 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { fromEvent, Subscription } from 'rxjs';
 import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address.util';
+import { FunctionSuggestionsComponent } from './function-suggestions.component';
 import { GridViewportService } from '../services/grid-viewport.service';
 import { SpreadsheetFacade } from '../services/spreadsheet.facade';
 
@@ -20,6 +21,7 @@ type DragMode = 'selection' | 'fill' | 'col-resize' | 'row-resize' | null;
 
 @Component({
   selector: 'app-spreadsheet-grid',
+  imports: [FunctionSuggestionsComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     class: 'grid-shell',
@@ -143,20 +145,36 @@ type DragMode = 'selection' | 'fill' | 'col-resize' | 'row-resize' | null;
             </div>
           }
 
-          @if (facade.editing()) {
-            <input
-              class="cell-editor"
+          @if (facade.editing() && facade.editingSurface() === 'grid') {
+            <div
+              class="cell-editor-wrap"
               [style.top.px]="activeTop()"
               [style.left.px]="activeLeft()"
               [style.width.px]="activeWidth() - 2"
-              [style.height.px]="activeHeight() - 2"
-              [value]="facade.editorValue()"
-              autofocus
-              (input)="onEditorInput($event)"
-              (blur)="facade.commitEditorValue()"
-              (keydown.enter)="facade.commitEditorValue()"
-              (keydown.escape)="facade.cancelEdit()"
-            />
+            >
+              <input
+                #cellEditor
+                class="cell-editor"
+                [style.height.px]="activeHeight() - 2"
+                [value]="facade.editorValue()"
+                autofocus
+                (input)="onEditorInput($event)"
+                (click)="captureEditorCursor($event)"
+                (keyup)="captureEditorCursor($event)"
+                (blur)="facade.commitEditorValue()"
+                (keydown)="onEditorKeydown($event)"
+              />
+
+              @if (facade.functionSuggestions().length > 0) {
+                <div class="cell-editor-hints">
+                  <app-function-suggestions
+                    [suggestions]="facade.functionSuggestions()"
+                    [activeIndex]="facade.activeFunctionSuggestionIndex()"
+                    (choose)="onEditorSuggestionChosen($event)"
+                  />
+                </div>
+              }
+            </div>
           }
         </div>
       </div>
@@ -352,14 +370,25 @@ type DragMode = 'selection' | 'fill' | 'col-resize' | 'row-resize' | null;
         cursor: row-resize;
       }
 
-      .cell-editor {
+      .cell-editor-wrap {
         position: absolute;
         z-index: 7;
+      }
+
+      .cell-editor {
+        width: 100%;
         padding: 0 6px;
         border: 2px solid #217346;
         background: #ffffff;
         font: 400 0.84rem/1.2 'Aptos', 'Segoe UI', sans-serif;
         color: #111111;
+      }
+
+      .cell-editor-hints {
+        position: absolute;
+        top: calc(100% + 4px);
+        left: -1px;
+        z-index: 9;
       }
 
       .cell-editor:focus {
@@ -375,6 +404,7 @@ export class SpreadsheetGridComponent implements AfterViewInit {
   readonly hostRef = inject(ElementRef<HTMLElement>);
   readonly viewportRef = viewChild.required<ElementRef<HTMLDivElement>>('viewport');
   readonly dataLayerRef = viewChild.required<ElementRef<HTMLDivElement>>('dataLayer');
+  readonly cellEditorRef = viewChild<ElementRef<HTMLInputElement>>('cellEditor');
   readonly columnLabel = columnIndexToLabel;
 
   readonly visibleRows = computed(() => {
@@ -630,7 +660,65 @@ export class SpreadsheetGridComponent implements AfterViewInit {
   }
 
   onEditorInput(event: Event): void {
-    this.facade.updateEditorValue((event.target as HTMLInputElement).value);
+    const input = event.target as HTMLInputElement;
+    this.facade.updateEditorValue(input.value, input.selectionStart ?? input.value.length);
+  }
+
+  captureEditorCursor(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    this.facade.updateEditorCursor(input.selectionStart ?? input.value.length);
+  }
+
+  onEditorKeydown(event: KeyboardEvent): void {
+    const suggestionsVisible = this.facade.functionSuggestions().length > 0;
+
+    if (suggestionsVisible && event.key === 'ArrowDown') {
+      event.preventDefault();
+      this.facade.moveFunctionSuggestion(1);
+      return;
+    }
+
+    if (suggestionsVisible && event.key === 'ArrowUp') {
+      event.preventDefault();
+      this.facade.moveFunctionSuggestion(-1);
+      return;
+    }
+
+    if (suggestionsVisible && (event.key === 'Enter' || event.key === 'Tab')) {
+      event.preventDefault();
+      this.applyEditorSuggestion();
+      return;
+    }
+
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      this.facade.commitEditorValue();
+      this.facade.moveSelection(event.shiftKey ? -1 : 1, 0);
+      this.scrollActiveIntoView();
+      return;
+    }
+
+    if (event.key === 'Tab') {
+      event.preventDefault();
+      this.facade.commitEditorValue();
+      this.facade.moveSelection(0, event.shiftKey ? -1 : 1);
+      this.scrollActiveIntoView();
+      return;
+    }
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.facade.cancelEdit();
+    }
+  }
+
+  onEditorSuggestionChosen(name: string): void {
+    const suggestions = this.facade.functionSuggestions();
+    const index = suggestions.findIndex((suggestion) => suggestion.name === name);
+    if (index >= 0) {
+      this.facade.activeFunctionSuggestionIndex.set(index);
+    }
+    this.applyEditorSuggestion();
   }
 
   onKeydown(event: KeyboardEvent): void {
@@ -665,7 +753,7 @@ export class SpreadsheetGridComponent implements AfterViewInit {
       return;
     }
 
-    if (event.key === 'Tab') {
+    if (event.key === 'Tab' && !this.facade.editing()) {
       event.preventDefault();
       this.facade.moveSelection(0, event.shiftKey ? -1 : 1);
       this.scrollActiveIntoView();
@@ -789,5 +877,21 @@ export class SpreadsheetGridComponent implements AfterViewInit {
   private scrollActiveIntoView(): void {
     const active = this.facade.selection.activeCell();
     this.viewportState.ensureVisible(active.row, active.col, this.viewportRef().nativeElement);
+  }
+
+  private applyEditorSuggestion(): void {
+    const cursor = this.facade.applyFunctionSuggestionByIndex();
+    if (cursor === null) {
+      return;
+    }
+
+    queueMicrotask(() => {
+      const editor = this.cellEditorRef()?.nativeElement;
+      if (!editor) {
+        return;
+      }
+      editor.focus();
+      editor.setSelectionRange(cursor, cursor);
+    });
   }
 }

@@ -38,5 +38,9 @@ export class UndoRedoService {
     this.redoStack.update((stack) => stack.slice(0, -1));
     this.undoStack.update((stack) => [...stack, command]);
   }
-}
 
+  clear(): void {
+    this.undoStack.set([]);
+    this.redoStack.set([]);
+  }
+}
