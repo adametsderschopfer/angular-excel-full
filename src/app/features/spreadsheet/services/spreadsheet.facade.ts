@@ -2,6 +2,7 @@ import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core'
 import { Subject, debounceTime } from 'rxjs';
 import {
   CellSnapshot,
+  CellStylePatch,
   CURRENT_WORKBOOK_VERSION,
   SerializedWorkbook,
   WorkbookSummary,
@@ -42,6 +43,7 @@ export class SpreadsheetFacade {
     const active = this.selection.activeCell();
     return this.engine().getCellByCoords(this.activeSheet().id, active.row, active.col);
   });
+  readonly activeCellStyle = computed(() => this.activeCell().style);
 
   constructor() {
     this.attachEngine(this.engine());
@@ -59,7 +61,7 @@ export class SpreadsheetFacade {
 
   getVisibleCells(startRow: number, endRow: number, startCol: number, endCol: number): CellSnapshot[] {
     this.revision();
-    return this.engine().getVisibleCellSnapshots(this.activeSheet().id, startRow, endRow, startCol, endCol);
+    return this.engine().getVisibleStoredCellSnapshots(this.activeSheet().id, startRow, endRow, startCol, endCol);
   }
 
   selectCell(row: number, col: number, extend = false): void {
@@ -119,6 +121,41 @@ export class SpreadsheetFacade {
       lines.push(values.join('\t'));
     }
     return lines.join('\n');
+  }
+
+  applyStyleToSelection(patch: CellStylePatch): void {
+    const range = this.selection.normalized();
+    const before = this.engine().serialize();
+    this.engine().applyStyleToRange(
+      this.activeSheet().id,
+      formatCellAddress(range.startRow, range.startCol),
+      formatCellAddress(range.endRow, range.endCol),
+      patch,
+    );
+    const after = this.engine().serialize();
+    this.history.record({
+      label: 'Форматирование диапазона',
+      undo: () => this.restore(before, false),
+      redo: () => this.restore(after, false),
+    });
+    this.refreshSummary();
+  }
+
+  clearSelectionContents(): void {
+    const range = this.selection.normalized();
+    const before = this.engine().serialize();
+    this.engine().clearRangeContents(
+      this.activeSheet().id,
+      formatCellAddress(range.startRow, range.startCol),
+      formatCellAddress(range.endRow, range.endCol),
+    );
+    const after = this.engine().serialize();
+    this.history.record({
+      label: 'Очистка диапазона',
+      undo: () => this.restore(before, false),
+      redo: () => this.restore(after, false),
+    });
+    this.refreshSummary();
   }
 
   pasteTsv(tsv: string): void {

@@ -1,58 +1,63 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { FormulaBarComponent } from './formula-bar.component';
 import { SpreadsheetGridComponent } from './spreadsheet-grid.component';
+import { SpreadsheetToolbarComponent } from './spreadsheet-toolbar.component';
 import { SpreadsheetFacade } from '../services/spreadsheet.facade';
 
 @Component({
   selector: 'app-spreadsheet-workspace',
-  imports: [FormulaBarComponent, SpreadsheetGridComponent],
+  imports: [FormulaBarComponent, SpreadsheetGridComponent, SpreadsheetToolbarComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="workspace">
-      <header class="workspace__header">
-        <div>
-          <p class="workspace__eyebrow">Angular Spreadsheet Studio</p>
-          <h1>Client-side Excel clone foundation</h1>
-          <p>
-            Standalone Angular UI, pure TypeScript spreadsheet engine, sparse storage, formula parsing,
-            incremental recalculation, CSV/XLSX import/export and IndexedDB autosave.
-          </p>
+      <header class="titlebar">
+        <div class="titlebar__brand">
+          <div class="titlebar__logo">X</div>
+          <div class="titlebar__meta">
+            <strong>{{ facade.summary().name }}</strong>
+            <span>{{ facade.status() }}</span>
+          </div>
         </div>
 
-        <div class="workspace__actions">
-          <button type="button" (click)="downloadCsv()">Export CSV</button>
-          <button type="button" (click)="downloadXlsx()">Export XLSX</button>
-          <button type="button" (click)="facade.saveNow()">Save</button>
-          <button type="button" (click)="facade.addSheet()">New sheet</button>
+        <div class="titlebar__actions">
+          <button type="button" class="titlebar__action" (click)="facade.saveNow()">Save</button>
+          <button type="button" class="titlebar__action" (click)="downloadCsv()">CSV</button>
+          <button type="button" class="titlebar__action" (click)="downloadXlsx()">XLSX</button>
         </div>
       </header>
 
-      <section class="workspace__sheets">
-        @for (sheet of facade.summary().sheets; track sheet.id) {
-          <button
-            type="button"
-            class="sheet-tab"
-            [class.sheet-tab--active]="sheet.id === facade.summary().activeSheetId"
-            (click)="facade.setActiveSheet(sheet.id)"
-          >
-            {{ sheet.name }}
-          </button>
-        }
-      </section>
-
+      <app-spreadsheet-toolbar />
       <app-formula-bar />
       <app-spreadsheet-grid />
 
-      <footer class="workspace__footer">
-        <label class="upload">
+      <footer class="sheetbar">
+        <label class="sheetbar__upload">
           <input type="file" accept=".csv" (change)="importCsv($event)" />
           Import CSV
         </label>
-        <label class="upload">
+        <label class="sheetbar__upload">
           <input type="file" accept=".xlsx,.xlsm,.xls" (change)="importXlsx($event)" />
           Import XLSX
         </label>
-        <span>Use arrows, Enter, F2, Ctrl/Cmd+C, Ctrl/Cmd+V, Ctrl/Cmd+Z.</span>
+
+        <div class="sheetbar__tabs">
+          @for (sheet of facade.summary().sheets; track sheet.id) {
+            <button
+              type="button"
+              class="sheetbar__tab"
+              [class.sheetbar__tab--active]="sheet.id === facade.summary().activeSheetId"
+              (click)="facade.setActiveSheet(sheet.id)"
+            >
+              {{ sheet.name }}
+            </button>
+          }
+          <button type="button" class="sheetbar__tab sheetbar__tab--add" (click)="facade.addSheet()">+</button>
+        </div>
+
+        <div class="sheetbar__status">
+          <span>{{ facade.activeCellAddress() }}</span>
+          <span>{{ facade.activeSheet().rowCount }}R x {{ facade.activeSheet().colCount }}C</span>
+        </div>
       </footer>
     </div>
   `,
@@ -65,79 +70,119 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
       }
 
       .workspace {
-        height: 100dvh;
         display: grid;
-        grid-template-rows: auto auto auto minmax(0, 1fr) auto;
-        gap: 16px;
-        padding: 24px;
-        overflow: hidden;
-        background:
-          radial-gradient(circle at top left, rgba(238, 184, 107, 0.25), transparent 26%),
-          linear-gradient(180deg, #f2f5f8 0%, #e7ecf2 38%, #dde5ed 100%);
+        grid-template-rows: 48px auto auto minmax(0, 1fr) 38px;
+        height: 100%;
+        background: #ffffff;
       }
 
-      .workspace__header {
+      .titlebar {
         display: flex;
-        justify-content: space-between;
-        gap: 32px;
-        align-items: start;
-      }
-
-      .workspace__header h1 {
-        margin: 0 0 8px;
-        font: 700 clamp(1.8rem, 4vw, 3.2rem) / 0.95 'Space Grotesk', 'Segoe UI', sans-serif;
-        letter-spacing: -0.04em;
-        color: #10203b;
-      }
-
-      .workspace__header p {
-        margin: 0;
-        max-width: 900px;
-        color: #536276;
-        font: 500 0.98rem/1.6 'IBM Plex Sans', 'Segoe UI', sans-serif;
-      }
-
-      .workspace__eyebrow {
-        margin-bottom: 10px;
-        color: #0f6d58;
-        text-transform: uppercase;
-        letter-spacing: 0.18em;
-        font-size: 0.76rem;
-      }
-
-      .workspace__actions,
-      .workspace__sheets,
-      .workspace__footer {
-        display: flex;
-        gap: 12px;
-        flex-wrap: wrap;
         align-items: center;
-      }
-
-      button,
-      .upload {
-        border: 1px solid rgba(27, 31, 35, 0.12);
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.92);
-        color: #10203b;
-        padding: 11px 16px;
-        font: 600 0.88rem/1 'IBM Plex Sans', 'Segoe UI', sans-serif;
-        cursor: pointer;
-      }
-
-      .sheet-tab--active {
-        background: #107c5a;
-        color: #fff;
-      }
-
-      .workspace__footer {
         justify-content: space-between;
-        color: #536276;
-        font: 500 0.84rem/1.4 'IBM Plex Sans', 'Segoe UI', sans-serif;
+        gap: 12px;
+        padding: 0 14px;
+        background: #217346;
+        color: #ffffff;
       }
 
-      .upload input {
+      .titlebar__brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .titlebar__logo {
+        display: grid;
+        place-items: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.14);
+        font: 700 0.95rem/1 'Segoe UI', sans-serif;
+      }
+
+      .titlebar__meta {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+
+      .titlebar__meta strong {
+        font: 600 0.9rem/1.1 'Segoe UI', sans-serif;
+      }
+
+      .titlebar__meta span {
+        font: 400 0.74rem/1 'Segoe UI', sans-serif;
+        opacity: 0.88;
+      }
+
+      .titlebar__actions,
+      .sheetbar__tabs,
+      .sheetbar__status {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .titlebar__action,
+      .sheetbar__tab,
+      .sheetbar__upload {
+        height: 28px;
+        border: 1px solid transparent;
+        border-radius: 3px;
+        padding: 0 10px;
+        background: transparent;
+        color: inherit;
+        font: 600 0.78rem/1 'Segoe UI', sans-serif;
+      }
+
+      .titlebar__action {
+        background: rgba(255, 255, 255, 0.12);
+        color: #ffffff;
+      }
+
+      .sheetbar {
+        display: grid;
+        grid-template-columns: auto 1fr auto;
+        align-items: center;
+        gap: 12px;
+        min-height: 0;
+        padding: 0 10px;
+        border-top: 1px solid #d4d4d4;
+        background: #f3f3f3;
+        color: #333333;
+      }
+
+      .sheetbar__tabs {
+        overflow: auto;
+        min-width: 0;
+      }
+
+      .sheetbar__tab,
+      .sheetbar__upload {
+        border-color: #c5c5c5;
+        background: #ffffff;
+        color: #222222;
+      }
+
+      .sheetbar__tab--active {
+        border-bottom: 2px solid #217346;
+        color: #217346;
+      }
+
+      .sheetbar__tab--add {
+        width: 28px;
+        padding: 0;
+      }
+
+      .sheetbar__upload input {
         display: none;
+      }
+
+      .sheetbar__status {
+        font: 400 0.74rem/1 'Segoe UI', sans-serif;
+        color: #666666;
       }
     `,
   ],

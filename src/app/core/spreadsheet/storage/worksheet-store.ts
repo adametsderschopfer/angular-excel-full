@@ -17,6 +17,7 @@ export class WorksheetStore {
       rowCount,
       colCount,
       cells: new Map<PackedCellKey, CellRecord>(),
+      rowIndex: new Map<number, Map<number, CellRecord>>(),
       rowMeta: new Map<number, RowMeta>(),
       colMeta: new Map<number, ColMeta>(),
       merges: [],
@@ -30,10 +31,18 @@ export class WorksheetStore {
 
   upsertCell(sheet: WorksheetData, cell: CellRecord): void {
     sheet.cells.set(cell.key, cell);
+    const row = sheet.rowIndex.get(cell.row) ?? new Map<number, CellRecord>();
+    row.set(cell.col, cell);
+    sheet.rowIndex.set(cell.row, row);
   }
 
   removeCell(sheet: WorksheetData, row: number, col: number): void {
     sheet.cells.delete(packCellKey(row, col));
+    const rowMap = sheet.rowIndex.get(row);
+    rowMap?.delete(col);
+    if (rowMap && rowMap.size === 0) {
+      sheet.rowIndex.delete(row);
+    }
   }
 
   ensureCell(sheet: WorksheetData, row: number, col: number): CellRecord {
@@ -63,9 +72,12 @@ export class WorksheetStore {
   listVisibleCells(sheet: WorksheetData, startRow: number, endRow: number, startCol: number, endCol: number): CellRecord[] {
     const result: CellRecord[] = [];
     for (let row = startRow; row <= endRow; row += 1) {
-      for (let col = startCol; col <= endCol; col += 1) {
-        const cell = this.getCell(sheet, row, col);
-        if (cell) {
+      const rowMap = sheet.rowIndex.get(row);
+      if (!rowMap) {
+        continue;
+      }
+      for (const [col, cell] of rowMap.entries()) {
+        if (col >= startCol && col <= endCol) {
           result.push(cell);
         }
       }
@@ -77,4 +89,3 @@ export class WorksheetStore {
     return formatCellAddress(row, col);
   }
 }
-

@@ -35,6 +35,7 @@ export interface WorksheetData {
   rowCount: number;
   colCount: number;
   cells: Map<PackedCellKey, CellRecord>;
+  rowIndex: Map<number, Map<number, CellRecord>>;
   rowMeta: Map<number, RowMeta>;
   colMeta: Map<number, ColMeta>;
   merges: MergeRange[];
@@ -199,6 +200,8 @@ export interface SerializedCellRecord {
 }
 
 export interface CellStyle {
+  fontFamily?: string;
+  fontSize?: number;
   fontWeight?: 'normal' | 'bold';
   italic?: boolean;
   underline?: boolean;
@@ -241,6 +244,7 @@ export interface CellSnapshot {
   formula: string | null;
   error: SpreadsheetErrorValue | null;
   styleId?: StyleId;
+  style: CellStyle;
 }
 
 export interface WorksheetSnapshot {
@@ -277,3 +281,5 @@ export interface WorkbookSummary {
 }
 
 export const EMPTY_VALUE: EmptyValue = Object.freeze({ kind: 'empty' });
+
+export type CellStylePatch = Partial<CellStyle>;

@@ -7,7 +7,7 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
   template: `
     <section class="formula-bar">
       <label class="formula-bar__box">
-        <span class="formula-bar__label">Name</span>
+        <span class="formula-bar__label">Name Box</span>
         <output>{{ facade.activeCellAddress() }}</output>
       </label>
 
@@ -28,9 +28,13 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
     `
       .formula-bar {
         display: grid;
-        grid-template-columns: 120px minmax(0, 1fr);
-        gap: 12px;
+        grid-template-columns: 110px minmax(0, 1fr);
+        gap: 6px;
         align-items: center;
+        padding: 6px 8px;
+        border: 1px solid #c8c8c8;
+        border-top: 0;
+        background: #f3f3f3;
       }
 
       .formula-bar__box,
@@ -38,26 +42,25 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
         display: grid;
         grid-template-columns: 48px minmax(0, 1fr);
         align-items: center;
-        gap: 10px;
-        border: 1px solid rgba(27, 31, 35, 0.12);
-        border-radius: 12px;
-        padding: 10px 12px;
-        background: rgba(255, 255, 255, 0.88);
+        gap: 8px;
+        height: 32px;
+        border: 1px solid #c3c3c3;
+        border-radius: 2px;
+        padding: 0 10px;
+        background: #ffffff;
       }
 
       .formula-bar__label {
         font-size: 0.72rem;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: #59657a;
+        color: #666666;
       }
 
       output,
       input {
         border: 0;
         background: transparent;
-        font: 500 0.95rem/1.3 'IBM Plex Sans', 'Segoe UI', sans-serif;
-        color: #10203b;
+        font: 400 0.84rem/1.3 'Segoe UI', sans-serif;
+        color: #111111;
       }
 
       input:focus {
@@ -78,4 +81,3 @@ export class FormulaBarComponent {
     this.facade.commitEditorValue();
   }
 }
-

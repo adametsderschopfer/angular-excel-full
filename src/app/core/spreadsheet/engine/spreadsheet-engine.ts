@@ -1,6 +1,8 @@
 import {
   CellRecord,
   CellSnapshot,
+  CellStyle,
+  CellStylePatch,
   CellValue,
   CURRENT_WORKBOOK_VERSION,
   EngineBatchResult,
@@ -35,7 +37,7 @@ export interface SpreadsheetEngine {
   subscribe(listener: EngineListener): () => void;
   getWorkbookSummary(): WorkbookSummary;
   getWorkbookSnapshot(): WorkbookSnapshot;
-  getVisibleCellSnapshots(
+  getVisibleStoredCellSnapshots(
     sheetId: WorksheetId,
     startRow: number,
     endRow: number,
@@ -46,7 +48,13 @@ export interface SpreadsheetEngine {
   getCellByCoords(sheetId: WorksheetId, row: number, col: number): CellSnapshot;
   getCell(sheetId: WorksheetId, address: string): CellSnapshot;
   setCellInput(sheetId: WorksheetId, address: string, input: string): EngineBatchResult;
-  setCellStyle(sheetId: WorksheetId, address: string, styleId?: string): EngineBatchResult;
+  applyStyleToRange(
+    sheetId: WorksheetId,
+    startAddress: string,
+    endAddress: string,
+    patch: CellStylePatch,
+  ): EngineBatchResult;
+  clearRangeContents(sheetId: WorksheetId, startAddress: string, endAddress: string): EngineBatchResult;
   pasteTsv(sheetId: WorksheetId, startAddress: string, tsv: string): EngineBatchResult;
   fillDown(sheetId: WorksheetId, sourceAddress: string, targetAddress: string): EngineBatchResult;
   recalculate(sheetId?: WorksheetId): RecalcResult;
@@ -100,7 +108,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     return this.toSheetSnapshot(this.mustGetSheet(sheetId));
   }
 
-  getVisibleCellSnapshots(
+  getVisibleStoredCellSnapshots(
     sheetId: WorksheetId,
     startRow: number,
     endRow: number,
@@ -108,14 +116,9 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     endCol: number,
   ): CellSnapshot[] {
     const sheet = this.mustGetSheet(sheetId);
-    const cells: CellSnapshot[] = [];
-    for (let row = startRow; row <= endRow; row += 1) {
-      for (let col = startCol; col <= endCol; col += 1) {
-        const cell = this.worksheetStore.getCell(sheet, row, col);
-        cells.push(cell ? this.toCellSnapshot(cell) : this.createEmptyCellSnapshot(row, col));
-      }
-    }
-    return cells;
+    return this.worksheetStore
+      .listVisibleCells(sheet, startRow, endRow, startCol, endCol)
+      .map((cell) => this.toCellSnapshot(cell));
   }
 
   getCellByCoords(sheetId: WorksheetId, row: number, col: number): CellSnapshot {
@@ -132,7 +135,8 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
   setCellInput(sheetId: WorksheetId, address: string, input: string): EngineBatchResult {
     const sheet = this.mustGetSheet(sheetId);
     const coordinate = parseCellAddress(address);
-    const nextCell = this.buildCell(sheetId, coordinate.row, coordinate.col, input);
+    const currentCell = this.worksheetStore.getCell(sheet, coordinate.row, coordinate.col);
+    const nextCell = this.buildCell(sheetId, coordinate.row, coordinate.col, input, currentCell?.styleId);
 
     if (input.trim() === '' && !nextCell.styleId) {
       this.worksheetStore.removeCell(sheet, coordinate.row, coordinate.col);
@@ -155,14 +159,61 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     return { changeCount: 1, recalc };
   }
 
-  setCellStyle(sheetId: WorksheetId, address: string, styleId?: string): EngineBatchResult {
+  applyStyleToRange(
+    sheetId: WorksheetId,
+    startAddress: string,
+    endAddress: string,
+    patch: CellStylePatch,
+  ): EngineBatchResult {
     const sheet = this.mustGetSheet(sheetId);
-    const { row, col } = parseCellAddress(address);
-    const existing = this.worksheetStore.ensureCell(sheet, row, col);
-    existing.styleId = styleId;
-    this.worksheetStore.upsertCell(sheet, existing);
-    this.emit({ type: 'cellsChanged', sheetId, changedCells: [address] });
-    return { changeCount: 1, recalc: { recalculated: [], cycles: [] } };
+    const start = parseCellAddress(startAddress);
+    const end = parseCellAddress(endAddress);
+    const changedCells: string[] = [];
+    let changeCount = 0;
+
+    for (const coordinate of iterateRange(start, end)) {
+      const existing = this.worksheetStore.ensureCell(sheet, coordinate.row, coordinate.col);
+      existing.styleId = this.resolveStyleId(existing.styleId, patch);
+      this.worksheetStore.upsertCell(sheet, existing);
+      changedCells.push(formatCellAddress(coordinate.row, coordinate.col));
+      changeCount += 1;
+    }
+
+    this.emit({ type: 'cellsChanged', sheetId, changedCells });
+    this.touchMetadata();
+    return { changeCount, recalc: { recalculated: [], cycles: [] } };
+  }
+
+  clearRangeContents(sheetId: WorksheetId, startAddress: string, endAddress: string): EngineBatchResult {
+    const sheet = this.mustGetSheet(sheetId);
+    const start = parseCellAddress(startAddress);
+    const end = parseCellAddress(endAddress);
+    const changed = new Set<string>();
+
+    for (const coordinate of iterateRange(start, end)) {
+      const existing = this.worksheetStore.getCell(sheet, coordinate.row, coordinate.col);
+      if (!existing) {
+        continue;
+      }
+
+      if (existing.styleId) {
+        const cleared = this.buildCell(sheetId, coordinate.row, coordinate.col, '', existing.styleId);
+        this.worksheetStore.upsertCell(sheet, cleared);
+      } else {
+        this.worksheetStore.removeCell(sheet, coordinate.row, coordinate.col);
+        this.graph.removeNode(this.toNodeKey(sheetId, coordinate.row, coordinate.col));
+      }
+      changed.add(this.toNodeKey(sheetId, coordinate.row, coordinate.col));
+    }
+
+    const recalc = this.recalculate(sheetId, changed);
+    this.emit({
+      type: 'cellsChanged',
+      sheetId,
+      changedCells: Array.from(changed).map((node) => this.toAddressFromNodeKey(node)),
+    });
+    this.touchMetadata();
+    return { changeCount: changed.size, recalc };
   }
 
   pasteTsv(sheetId: WorksheetId, startAddress: string, tsv: string): EngineBatchResult {
@@ -176,7 +227,8 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
       rowLine.split('\t').forEach((value, colOffset) => {
         const row = origin.row + rowOffset;
         const col = origin.col + colOffset;
-        const cell = this.buildCell(sheetId, row, col, value);
+        const styleId = this.worksheetStore.getCell(sheet, row, col)?.styleId;
+        const cell = this.buildCell(sheetId, row, col, value, styleId);
         this.worksheetStore.upsertCell(sheet, cell);
         this.graph.updateDependencies(this.toNodeKey(sheetId, row, col), this.expandDependencyKeys(cell));
         changedKeys.add(this.toNodeKey(sheetId, row, col));
@@ -213,7 +265,8 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
         sourceCell.formula && coordinate.row >= source.row
           ? this.adjuster.adjustFormula(sourceCell.formula, coordinate.row - source.row, coordinate.col - source.col)
           : sourceCell.rawInput;
-      const nextCell = this.buildCell(sheetId, coordinate.row, coordinate.col, nextInput);
+      const styleId = this.worksheetStore.getCell(sheet, coordinate.row, coordinate.col)?.styleId;
+      const nextCell = this.buildCell(sheetId, coordinate.row, coordinate.col, nextInput, styleId);
       this.worksheetStore.upsertCell(sheet, nextCell);
       this.graph.updateDependencies(
         this.toNodeKey(sheetId, coordinate.row, coordinate.col),
@@ -337,7 +390,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     this.emit({ type: 'workbookLoaded', sheetId: this.workbook.activeSheetId });
   }
 
-  private buildCell(sheetId: WorksheetId, row: number, col: number, input: string): CellRecord {
+  private buildCell(sheetId: WorksheetId, row: number, col: number, input: string, styleId?: string): CellRecord {
     const parsed = this.parseInput(sheetId, input);
     const base: CellRecord = {
       key: packCellKey(row, col),
@@ -351,6 +404,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
       references: parsed.references,
       volatile: parsed.volatile,
       parseError: parsed.parseError,
+      styleId,
     };
 
     if (parsed.parseError) {
@@ -361,7 +415,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
 
     if (!parsed.ast) {
       base.value = parseScalarValue(input);
-      base.display = formatDisplayValue(base.value);
+      base.display = formatDisplayValue(base.value, this.resolveCellStyle(styleId));
     }
 
     return base;
@@ -418,7 +472,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     if (!cell.formula || !cell.ast) {
       if (!cell.parseError) {
         cell.value = parseScalarValue(cell.rawInput);
-        cell.display = formatDisplayValue(cell.value);
+        cell.display = formatDisplayValue(cell.value, this.resolveCellStyle(cell.styleId));
       }
       return;
     }
@@ -461,7 +515,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     } else {
       cell.value = result;
     }
-    cell.display = formatDisplayValue(cell.value);
+    cell.display = formatDisplayValue(cell.value, this.resolveCellStyle(cell.styleId));
   }
 
   private deserialize(serialized: SerializedWorkbook): Workbook {
@@ -478,6 +532,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
         rowCount: sheet.rowCount,
         colCount: sheet.colCount,
         cells: new Map<number, CellRecord>(),
+        rowIndex: new Map<number, Map<number, CellRecord>>(),
         rowMeta: new Map(sheet.rowMeta),
         colMeta: new Map(sheet.colMeta),
         merges: sheet.merges,
@@ -491,7 +546,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
       for (const serializedCell of sheet.cells) {
         const cell = this.buildCell(sheet.id, serializedCell.row, serializedCell.col, serializedCell.rawInput);
         cell.styleId = serializedCell.styleId;
-        targetSheet.cells.set(cell.key, cell);
+        this.worksheetStore.upsertCell(targetSheet, cell);
         this.graph.updateDependencies(this.toNodeKey(sheet.id, cell.row, cell.col), this.expandDependencyKeys(cell));
       }
     }
@@ -523,6 +578,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
       formula: cell.formula,
       error: cell.parseError || (isSpreadsheetError(cell.value) ? cell.value : null),
       styleId: cell.styleId,
+      style: this.resolveCellStyle(cell.styleId),
     };
   }
 
@@ -536,6 +592,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
       value: EMPTY_VALUE,
       formula: null,
       error: null,
+      style: this.resolveCellStyle(),
     };
   }
 
@@ -614,6 +671,38 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     return formatCellAddress(Number(rowPart), Number(colPart));
   }
 
+  private resolveCellStyle(styleId?: string): CellStyle {
+    const defaultStyle = this.workbook.styleTable['default'] ?? {};
+    const cellStyle = styleId ? this.workbook.styleTable[styleId] ?? {} : {};
+    return {
+      ...defaultStyle,
+      ...cellStyle,
+    };
+  }
+
+  private resolveStyleId(currentStyleId: string | undefined, patch: CellStylePatch): string | undefined {
+    const defaultStyle = this.workbook.styleTable['default'] ?? {};
+    const currentStyle = this.resolveCellStyle(currentStyleId);
+    const merged = normalizeStyle({
+      ...currentStyle,
+      ...patch,
+    });
+
+    if (stableStyleKey(merged) === stableStyleKey(defaultStyle)) {
+      return undefined;
+    }
+
+    for (const [styleId, style] of Object.entries(this.workbook.styleTable)) {
+      if (styleId !== 'default' && stableStyleKey(style) === stableStyleKey(merged)) {
+        return styleId;
+      }
+    }
+
+    const nextStyleId = `style-${Object.keys(this.workbook.styleTable).length + 1}`;
+    this.workbook.styleTable[nextStyleId] = merged;
+    return nextStyleId;
+  }
+
   private emit(event: EngineEvent): void {
     this.listeners.forEach((listener) => listener(event));
   }
@@ -649,23 +738,65 @@ function parseScalarValue(input: string): CellValue {
   return { kind: 'string', value: input };
 }
 
-export function formatDisplayValue(value: CellValue): string {
+export function formatDisplayValue(value: CellValue, style: CellStyle = {}): string {
   switch (value.kind) {
     case 'empty':
       return '';
     case 'string':
       return value.value;
     case 'number':
-      return Number.isInteger(value.value) ? String(value.value) : value.value.toFixed(2).replace(/\.00$/, '');
+      return formatNumberValue(value.value, style.numberFormat ?? 'general');
     case 'boolean':
       return value.value ? 'TRUE' : 'FALSE';
     case 'date':
       return new Intl.DateTimeFormat('ru-RU').format(new Date(value.epochMs));
     case 'array':
-      return value.values[0]?.[0] ? formatDisplayValue(value.values[0][0]) : '';
+      return value.values[0]?.[0] ? formatDisplayValue(value.values[0][0], style) : '';
     case 'error':
       return value.code;
   }
+}
+
+function formatNumberValue(value: number, numberFormat: NonNullable<CellStyle['numberFormat']>): string {
+  switch (numberFormat) {
+    case 'integer':
+      return Math.round(value).toString();
+    case 'decimal':
+      return value.toFixed(2);
+    case 'percent':
+      return `${(value * 100).toFixed(2).replace(/\.00$/, '')}%`;
+    case 'currency':
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'USD',
+        maximumFractionDigits: 2,
+      }).format(value);
+    case 'date':
+      return new Intl.DateTimeFormat('ru-RU').format(new Date(value));
+    case 'general':
+    default:
+      return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/\.00$/, '');
+  }
+}
+
+function normalizeStyle(style: CellStyle): CellStyle {
+  const normalized = Object.entries(style).filter(([, value]) => value !== undefined && value !== null);
+  return Object.fromEntries(normalized) as CellStyle;
+}
+
+function stableStyleKey(style: CellStyle): string {
+  const ordered = Object.entries(style)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => [key, value && typeof value === 'object' && !Array.isArray(value) ? stableObject(value) : value]);
+  return JSON.stringify(ordered);
+}
+
+function stableObject(value: object): object {
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, item]) => item !== undefined && item !== null)
+      .sort(([left], [right]) => left.localeCompare(right)),
+  );
 }
 
 function createDefaultWorkbook(): Workbook {
@@ -689,9 +820,13 @@ function createDefaultWorkbook(): Workbook {
     namedRanges: [],
     styleTable: {
       default: {
+        fontFamily: 'Aptos',
+        fontSize: 12,
         textAlign: 'left',
         verticalAlign: 'middle',
         numberFormat: 'general',
+        color: '#111111',
+        backgroundColor: '#ffffff',
       },
     },
   };
