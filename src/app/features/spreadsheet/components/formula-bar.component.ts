@@ -9,12 +9,13 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
   template: `
     <section class="formula-bar">
       <label class="formula-bar__box">
-        <span class="formula-bar__label">Name Box</span>
+        <span class="formula-bar__caption">Name Box</span>
         <output>{{ facade.activeCellAddress() }}</output>
       </label>
 
+      <button type="button" class="formula-bar__fx">fx</button>
+
       <label class="formula-bar__input">
-        <span class="formula-bar__label">fx</span>
         <div class="formula-bar__editor">
           <input
             #formulaInput
@@ -45,26 +46,45 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
     `
       .formula-bar {
         display: grid;
-        grid-template-columns: 110px minmax(0, 1fr);
+        grid-template-columns: 82px 32px minmax(0, 1fr);
         gap: 6px;
         align-items: center;
-        padding: 6px 8px;
-        border: 1px solid #c8c8c8;
-        border-top: 0;
+        padding: 5px 8px;
+        border-bottom: 1px solid #d0d0d0;
         background: #f3f3f3;
       }
 
       .formula-bar__box,
-      .formula-bar__input {
-        display: grid;
-        grid-template-columns: 48px minmax(0, 1fr);
-        align-items: start;
-        gap: 8px;
-        min-height: 32px;
-        border: 1px solid #c3c3c3;
-        border-radius: 2px;
-        padding: 0 10px;
+      .formula-bar__input,
+      .formula-bar__fx {
+        min-height: 28px;
+        border: 1px solid #c8c8c8;
         background: #ffffff;
+        color: #202020;
+      }
+
+      .formula-bar__box {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 1px;
+        padding: 3px 8px;
+      }
+
+      .formula-bar__caption {
+        color: #6e6e6e;
+        font: 500 0.64rem/1 'Segoe UI', sans-serif;
+      }
+
+      .formula-bar__fx {
+        display: grid;
+        place-items: center;
+        padding: 0;
+        font: 700 0.88rem/1 Georgia, serif;
+      }
+
+      .formula-bar__input {
+        display: block;
+        padding: 0 8px;
       }
 
       .formula-bar__editor {
@@ -72,26 +92,20 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
         min-width: 0;
       }
 
-      .formula-bar__label {
-        align-self: center;
-        font-size: 0.72rem;
-        color: #666666;
-      }
-
       output,
       input {
         width: 100%;
-        height: 30px;
+        height: 26px;
         border: 0;
         background: transparent;
-        font: 400 0.84rem/1.3 'Segoe UI', sans-serif;
-        color: #111111;
+        color: #101010;
+        font: 400 0.84rem/1.2 'Aptos', 'Segoe UI', sans-serif;
       }
 
       .formula-bar__hints {
         position: absolute;
         top: calc(100% + 4px);
-        left: 0;
+        left: -1px;
         z-index: 12;
       }
 

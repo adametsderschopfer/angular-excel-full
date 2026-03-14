@@ -37,6 +37,7 @@ export class SpreadsheetFacade {
   private readonly repository = new IndexedDbWorkbookRepository();
   private readonly csv = new CsvAdapter();
   private readonly autosave$ = new Subject<SerializedWorkbook>();
+  private statusResetHandle: number | null = null;
 
   readonly selection = new SelectionModel();
   readonly engine = signal<SpreadsheetEngine>(new SpreadsheetEngineImpl());
@@ -49,11 +50,13 @@ export class SpreadsheetFacade {
   readonly editTarget = signal<EditTarget | null>(null);
   readonly activeFunctionSuggestionIndex = signal(0);
   readonly isLoading = signal(false);
-  readonly status = signal('Client-side spreadsheet engine ready');
+  readonly status = signal('');
 
   readonly activeSheet = computed(
     () => this.summary().sheets.find((sheet) => sheet.id === this.summary().activeSheetId) ?? this.summary().sheets[0],
   );
+  readonly canUndo = computed(() => this.history.canUndo());
+  readonly canRedo = computed(() => this.history.canRedo());
   readonly activeCellAddress = computed(() => {
     const active = this.selection.activeCell();
     return formatCellAddress(active.row, active.col);
@@ -73,7 +76,12 @@ export class SpreadsheetFacade {
     this.autosave$.pipe(debounceTime(400)).subscribe((workbook) => {
       void this.repository.save(workbook);
     });
-    this.destroyRef.onDestroy(() => this.autosave$.complete());
+    this.destroyRef.onDestroy(() => {
+      this.autosave$.complete();
+      if (this.statusResetHandle !== null) {
+        window.clearTimeout(this.statusResetHandle);
+      }
+    });
     this.syncFunctionSuggestionSelection();
     void this.bootstrap();
   }
@@ -251,7 +259,7 @@ export class SpreadsheetFacade {
     this.activeFunctionSuggestionIndex.set(0);
     this.selection.setActive(0, 0);
     this.restore(freshWorkbook);
-    this.status.set('Создана новая таблица');
+    this.flashStatus('Создана новая таблица');
   }
 
   copySelectionAsTsv(): string {
@@ -271,13 +279,13 @@ export class SpreadsheetFacade {
     this.commitPendingEditIfNeeded();
     const text = this.copySelectionAsTsv();
     await navigator.clipboard.writeText(text).catch(() => undefined);
-    this.status.set('Диапазон скопирован');
+    this.flashStatus('Диапазон скопирован');
   }
 
   async cutSelectionToClipboard(): Promise<void> {
     await this.copySelectionToClipboard();
     this.clearSelectionContents();
-    this.status.set('Диапазон вырезан');
+    this.flashStatus('Диапазон вырезан');
   }
 
   async pasteFromClipboard(): Promise<void> {
@@ -287,7 +295,7 @@ export class SpreadsheetFacade {
       return;
     }
     this.pasteTsv(text);
-    this.status.set('Данные вставлены из буфера');
+    this.flashStatus('Данные вставлены из буфера');
   }
 
   applyStyleToSelection(patch: CellStylePatch): void {
@@ -462,20 +470,20 @@ export class SpreadsheetFacade {
   async importCsv(file: File): Promise<void> {
     this.commitPendingEditIfNeeded();
     this.restore(this.csv.import(await file.text()));
-    this.status.set(`CSV импортирован: ${file.name}`);
+    this.flashStatus(`CSV импортирован: ${file.name}`);
   }
 
   async importXlsx(file: File): Promise<void> {
     this.commitPendingEditIfNeeded();
     const xlsx = await this.loadXlsxAdapter();
     this.restore(xlsx.import(await file.arrayBuffer()));
-    this.status.set(`XLSX импортирован: ${file.name}`);
+    this.flashStatus(`XLSX импортирован: ${file.name}`);
   }
 
   async saveNow(): Promise<void> {
     this.commitPendingEditIfNeeded();
     await this.repository.save(this.engine().serialize());
-    this.status.set('Workbook сохранён в IndexedDB');
+    this.flashStatus('Таблица сохранена');
   }
 
   setActiveSheet(sheetId: string): void {
@@ -500,7 +508,6 @@ export class SpreadsheetFacade {
 
     if (compatibleWorkbook) {
       this.restore(compatibleWorkbook, false);
-      this.status.set('Восстановлено из IndexedDB');
     } else {
       this.seedDemoData();
       this.refreshSummary();
@@ -559,6 +566,17 @@ export class SpreadsheetFacade {
   private restore(workbook: SerializedWorkbook, autosave = true): void {
     this.engine().load(workbook);
     this.refreshSummary(autosave);
+  }
+
+  private flashStatus(message: string, duration = 2400): void {
+    this.status.set(message);
+    if (this.statusResetHandle !== null) {
+      window.clearTimeout(this.statusResetHandle);
+    }
+    this.statusResetHandle = window.setTimeout(() => {
+      this.status.set('');
+      this.statusResetHandle = null;
+    }, duration);
   }
 
   private async loadXlsxAdapter() {

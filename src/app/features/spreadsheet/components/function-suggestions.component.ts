@@ -26,12 +26,13 @@ import { FunctionSuggestion } from '../utils/function-autocomplete.util';
         display: grid;
         gap: 1px;
         min-width: 280px;
-        border: 1px solid #c9c9c9;
-        background: #d7d7d7;
+        border: 1px solid #c8c8c8;
+        background: #e6e6e6;
         box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
       }
 
       .function-hints__item {
+        position: relative;
         display: grid;
         gap: 2px;
         padding: 8px 10px;
@@ -41,7 +42,17 @@ import { FunctionSuggestion } from '../utils/function-autocomplete.util';
       }
 
       .function-hints__item.is-active {
-        background: #edf6ef;
+        background: #f3f9f4;
+      }
+
+      .function-hints__item.is-active::before {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 3px;
+        background: #217346;
       }
 
       .function-hints__name {

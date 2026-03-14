@@ -12,14 +12,19 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
   template: `
     <div class="workspace">
       <header class="titlebar">
-        <div class="titlebar__brand">
+        <div class="titlebar__quick">
           <div class="titlebar__logo">X</div>
-          <div class="titlebar__meta">
-            <strong>{{ facade.summary().name }}</strong>
-          </div>
+          <button type="button" class="titlebar__tool" title="Save" (click)="facade.saveNow()">Save</button>
+          <button type="button" class="titlebar__tool" title="Undo" [disabled]="!facade.canUndo()" (click)="facade.undo()">Undo</button>
+          <button type="button" class="titlebar__tool" title="Redo" [disabled]="!facade.canRedo()" (click)="facade.redo()">Redo</button>
         </div>
 
-        <span class="titlebar__status">{{ facade.status() }}</span>
+        <div class="titlebar__name">{{ facade.summary().name }}</div>
+        @if (facade.status()) {
+          <div class="titlebar__status">{{ facade.status() }}</div>
+        } @else {
+          <div></div>
+        }
       </header>
 
       <app-spreadsheet-menu />
@@ -28,6 +33,8 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
       <app-spreadsheet-grid />
 
       <footer class="sheetbar">
+        <div class="sheetbar__nav">Sheet</div>
+
         <div class="sheetbar__tabs">
           @for (sheet of facade.summary().sheets; track sheet.id) {
             <button
@@ -44,7 +51,7 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
 
         <div class="sheetbar__status">
           <span>{{ facade.activeCellAddress() }}</span>
-          <span>{{ facade.activeSheet().rowCount }}R x {{ facade.activeSheet().colCount }}C</span>
+          <span>{{ facade.activeSheet().rowCount }}R × {{ facade.activeSheet().colCount }}C</span>
         </div>
       </footer>
     </div>
@@ -59,94 +66,104 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
 
       .workspace {
         display: grid;
-        grid-template-rows: 48px 34px auto auto minmax(0, 1fr) 38px;
+        grid-template-rows: 40px 38px auto auto minmax(0, 1fr) 34px;
         height: 100%;
         background: #ffffff;
       }
 
       .titlebar {
-        display: flex;
+        display: grid;
+        grid-template-columns: 1fr auto 1fr;
         align-items: center;
-        justify-content: space-between;
         gap: 12px;
-        padding: 0 14px;
-        background: #217346;
+        padding: 0 12px;
+        background: linear-gradient(#217346, #1b6a3e);
         color: #ffffff;
       }
 
-      .titlebar__brand {
+      .titlebar__quick,
+      .sheetbar__tabs,
+      .sheetbar__status {
         display: flex;
         align-items: center;
-        gap: 10px;
+        gap: 4px;
       }
 
       .titlebar__logo {
         display: grid;
         place-items: center;
-        width: 28px;
-        height: 28px;
+        width: 24px;
+        height: 24px;
         border-radius: 4px;
         background: rgba(255, 255, 255, 0.14);
-        font: 700 0.95rem/1 'Segoe UI', sans-serif;
+        font: 700 0.9rem/1 'Segoe UI', sans-serif;
       }
 
-      .titlebar__meta {
-        display: flex;
-        align-items: center;
-      }
-
-      .titlebar__meta strong {
-        font: 600 0.9rem/1.1 'Segoe UI', sans-serif;
-      }
-
-      .titlebar__status,
-      .sheetbar__tabs,
-      .sheetbar__status {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-      }
-
-      .sheetbar__tab {
-        height: 28px;
-        border: 1px solid transparent;
+      .titlebar__tool {
+        height: 24px;
+        border: 0;
         border-radius: 3px;
-        padding: 0 10px;
-        background: transparent;
-        color: inherit;
-        font: 600 0.78rem/1 'Segoe UI', sans-serif;
+        padding: 0 8px;
+        background: rgba(255, 255, 255, 0.12);
+        color: #ffffff;
+        font: 600 0.72rem/1 'Segoe UI', sans-serif;
+      }
+
+      .titlebar__tool[disabled] {
+        opacity: 0.45;
+      }
+
+      .titlebar__name {
+        justify-self: center;
+        font: 600 0.86rem/1 'Aptos', 'Segoe UI', sans-serif;
       }
 
       .titlebar__status {
-        font: 400 0.76rem/1 'Segoe UI', sans-serif;
+        justify-self: end;
+        font: 400 0.72rem/1 'Segoe UI', sans-serif;
         opacity: 0.92;
       }
 
       .sheetbar {
         display: grid;
-        grid-template-columns: 1fr auto;
+        grid-template-columns: auto 1fr auto;
         align-items: center;
-        gap: 12px;
-        min-height: 0;
-        padding: 0 10px;
+        gap: 8px;
+        padding: 0 8px;
         border-top: 1px solid #d4d4d4;
-        background: #f3f3f3;
+        background: linear-gradient(#f5f5f5, #eeeeee);
         color: #333333;
       }
 
+      .sheetbar__nav {
+        display: grid;
+        place-items: center;
+        width: 40px;
+        height: 100%;
+        color: #666666;
+        font: 600 0.72rem/1 'Segoe UI', sans-serif;
+      }
+
       .sheetbar__tabs {
-        overflow: auto;
         min-width: 0;
+        overflow: auto;
       }
 
       .sheetbar__tab {
-        border-color: #c5c5c5;
-        background: #ffffff;
-        color: #222222;
+        height: 24px;
+        border: 1px solid #c9c9c9;
+        border-bottom-color: #bdbdbd;
+        border-radius: 4px 4px 0 0;
+        padding: 0 12px;
+        background: linear-gradient(#ffffff, #f7f7f7);
+        color: #333333;
+        font: 600 0.74rem/1 'Segoe UI', sans-serif;
       }
 
       .sheetbar__tab--active {
-        border-bottom: 2px solid #217346;
+        border-top: 2px solid #217346;
+        border-bottom-color: #ffffff;
+        background: #ffffff;
         color: #217346;
       }
 
@@ -156,8 +173,8 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
       }
 
       .sheetbar__status {
-        font: 400 0.74rem/1 'Segoe UI', sans-serif;
         color: #666666;
+        font: 400 0.72rem/1 'Segoe UI', sans-serif;
       }
     `,
   ],

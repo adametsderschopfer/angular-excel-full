@@ -18,6 +18,7 @@ describe('App', () => {
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
     const compiled = fixture.nativeElement as HTMLElement;
-    expect(compiled.querySelector('.titlebar__meta strong')?.textContent).toContain('Spreadsheet');
+    expect(compiled.querySelector('.titlebar__name')?.textContent).toContain('Spreadsheet');
+    expect(compiled.querySelector('.menu-bar__tab--active')?.textContent).toContain('Home');
   });
 });
