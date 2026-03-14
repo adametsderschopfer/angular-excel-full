@@ -28,11 +28,11 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
       </header>
 
       <section class="workspace__sheets">
-        @for (sheet of facade.snapshot().sheets; track sheet.id) {
+        @for (sheet of facade.summary().sheets; track sheet.id) {
           <button
             type="button"
             class="sheet-tab"
-            [class.sheet-tab--active]="sheet.id === facade.snapshot().activeSheetId"
+            [class.sheet-tab--active]="sheet.id === facade.summary().activeSheetId"
             (click)="facade.setActiveSheet(sheet.id)"
           >
             {{ sheet.name }}
@@ -60,15 +60,17 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
     `
       :host {
         display: block;
-        min-height: 100dvh;
+        height: 100dvh;
+        overflow: hidden;
       }
 
       .workspace {
-        min-height: 100dvh;
+        height: 100dvh;
         display: grid;
         grid-template-rows: auto auto auto minmax(0, 1fr) auto;
         gap: 16px;
         padding: 24px;
+        overflow: hidden;
         background:
           radial-gradient(circle at top left, rgba(238, 184, 107, 0.25), transparent 26%),
           linear-gradient(180deg, #f2f5f8 0%, #e7ecf2 38%, #dde5ed 100%);
@@ -158,11 +160,11 @@ export class SpreadsheetWorkspaceComponent {
   }
 
   downloadCsv(): void {
-    this.downloadBlob(this.facade.exportCsv(), `${this.facade.snapshot().name}.csv`);
+    this.downloadBlob(this.facade.exportCsv(), `${this.facade.summary().name}.csv`);
   }
 
-  downloadXlsx(): void {
-    this.downloadBlob(this.facade.exportXlsx(), `${this.facade.snapshot().name}.xlsx`);
+  async downloadXlsx(): Promise<void> {
+    this.downloadBlob(await this.facade.exportXlsx(), `${this.facade.summary().name}.xlsx`);
   }
 
   private downloadBlob(blob: Blob, filename: string): void {
@@ -174,4 +176,3 @@ export class SpreadsheetWorkspaceComponent {
     URL.revokeObjectURL(url);
   }
 }
-

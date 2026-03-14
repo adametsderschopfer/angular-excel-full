@@ -1,11 +1,15 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { Subject, debounceTime } from 'rxjs';
-import { SerializedWorkbook } from '../../../core/spreadsheet/models/spreadsheet.types';
+import {
+  CellSnapshot,
+  CURRENT_WORKBOOK_VERSION,
+  SerializedWorkbook,
+  WorkbookSummary,
+} from '../../../core/spreadsheet/models/spreadsheet.types';
 import { SpreadsheetEngine, SpreadsheetEngineImpl } from '../../../core/spreadsheet/engine/spreadsheet-engine';
 import { CsvAdapter } from '../../../core/spreadsheet/io/csv.adapter';
 import { IndexedDbWorkbookRepository } from '../../../core/spreadsheet/io/indexeddb-workbook.repository';
-import { XlsxAdapter } from '../../../core/spreadsheet/io/xlsx.adapter';
-import { formatCellAddress, packCellKey } from '../../../core/spreadsheet/utils/cell-address.util';
+import { formatCellAddress } from '../../../core/spreadsheet/utils/cell-address.util';
 import { SelectionModel } from '../state/selection-model';
 import { UndoRedoService } from './undo-redo.service';
 
@@ -15,25 +19,29 @@ export class SpreadsheetFacade {
   private readonly history = inject(UndoRedoService);
   private readonly repository = new IndexedDbWorkbookRepository();
   private readonly csv = new CsvAdapter();
-  private readonly xlsx = new XlsxAdapter();
   private readonly autosave$ = new Subject<SerializedWorkbook>();
 
   readonly selection = new SelectionModel();
   readonly engine = signal<SpreadsheetEngine>(new SpreadsheetEngineImpl());
-  readonly snapshot = signal(this.engine().getWorkbookSnapshot());
+  readonly summary = signal<WorkbookSummary>(this.engine().getWorkbookSummary());
+  readonly revision = signal(0);
   readonly editing = signal(false);
   readonly editorValue = signal('');
   readonly isLoading = signal(false);
   readonly status = signal('Client-side spreadsheet engine ready');
 
   readonly activeSheet = computed(
-    () => this.snapshot().sheets.find((sheet) => sheet.id === this.snapshot().activeSheetId) ?? this.snapshot().sheets[0],
+    () => this.summary().sheets.find((sheet) => sheet.id === this.summary().activeSheetId) ?? this.summary().sheets[0],
   );
   readonly activeCellAddress = computed(() => {
     const active = this.selection.activeCell();
     return formatCellAddress(active.row, active.col);
   });
-  readonly activeCell = computed(() => this.cellAt(this.selection.activeCell().row, this.selection.activeCell().col));
+  readonly activeCell = computed(() => {
+    this.revision();
+    const active = this.selection.activeCell();
+    return this.engine().getCellByCoords(this.activeSheet().id, active.row, active.col);
+  });
 
   constructor() {
     this.attachEngine(this.engine());
@@ -44,17 +52,14 @@ export class SpreadsheetFacade {
     void this.bootstrap();
   }
 
-  cellAt(row: number, col: number) {
-    return this.activeSheet().cells.get(packCellKey(row, col)) ?? {
-      row,
-      col,
-      address: formatCellAddress(row, col),
-      rawInput: '',
-      display: '',
-      value: { kind: 'empty' } as const,
-      formula: null,
-      error: null,
-    };
+  cellAt(row: number, col: number): CellSnapshot {
+    this.revision();
+    return this.engine().getCellByCoords(this.activeSheet().id, row, col);
+  }
+
+  getVisibleCells(startRow: number, endRow: number, startCol: number, endCol: number): CellSnapshot[] {
+    this.revision();
+    return this.engine().getVisibleCellSnapshots(this.activeSheet().id, startRow, endRow, startCol, endCol);
   }
 
   selectCell(row: number, col: number, extend = false): void {
@@ -93,7 +98,7 @@ export class SpreadsheetFacade {
       redo: () => this.restore(after, false),
     });
     this.editing.set(false);
-    this.refreshSnapshot();
+    this.refreshSummary();
   }
 
   moveSelection(rowDelta: number, colDelta: number, extend = false): void {
@@ -125,7 +130,7 @@ export class SpreadsheetFacade {
       undo: () => this.restore(before, false),
       redo: () => this.restore(after, false),
     });
-    this.refreshSnapshot();
+    this.refreshSummary();
   }
 
   fillSelectionDown(): void {
@@ -142,17 +147,17 @@ export class SpreadsheetFacade {
       undo: () => this.restore(before, false),
       redo: () => this.restore(after, false),
     });
-    this.refreshSnapshot();
+    this.refreshSummary();
   }
 
   undo(): void {
     this.history.undo();
-    this.refreshSnapshot(false);
+    this.refreshSummary(false);
   }
 
   redo(): void {
     this.history.redo();
-    this.refreshSnapshot(false);
+    this.refreshSummary(false);
   }
 
   exportCsv(): Blob {
@@ -161,8 +166,9 @@ export class SpreadsheetFacade {
     });
   }
 
-  exportXlsx(): Blob {
-    const buffer = this.xlsx.export(this.engine().serialize());
+  async exportXlsx(): Promise<Blob> {
+    const xlsx = await this.loadXlsxAdapter();
+    const buffer = xlsx.export(this.engine().serialize());
     return new Blob([buffer], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
@@ -174,7 +180,8 @@ export class SpreadsheetFacade {
   }
 
   async importXlsx(file: File): Promise<void> {
-    this.restore(this.xlsx.import(await file.arrayBuffer()));
+    const xlsx = await this.loadXlsxAdapter();
+    this.restore(xlsx.import(await file.arrayBuffer()));
     this.status.set(`XLSX импортирован: ${file.name}`);
   }
 
@@ -185,30 +192,34 @@ export class SpreadsheetFacade {
 
   setActiveSheet(sheetId: string): void {
     this.engine().setActiveSheet(sheetId);
-    this.refreshSnapshot(false);
+    this.refreshSummary(false);
   }
 
   addSheet(): void {
-    const id = this.engine().addSheet(`Sheet${this.snapshot().sheets.length + 1}`);
-    this.refreshSnapshot();
+    const id = this.engine().addSheet(`Sheet${this.summary().sheets.length + 1}`);
+    this.refreshSummary();
     this.setActiveSheet(id);
   }
 
   private async bootstrap(): Promise<void> {
     this.isLoading.set(true);
     const workbooks = await this.repository.list();
-    if (workbooks[0]) {
-      this.restore(workbooks[0], false);
+    const compatibleWorkbook = workbooks
+      .filter((workbook) => workbook.metadata.version === CURRENT_WORKBOOK_VERSION)
+      .sort((left, right) => right.metadata.updatedAt.localeCompare(left.metadata.updatedAt))[0];
+
+    if (compatibleWorkbook) {
+      this.restore(compatibleWorkbook, false);
       this.status.set('Восстановлено из IndexedDB');
     } else {
       this.seedDemoData();
-      this.refreshSnapshot();
+      this.refreshSummary();
     }
     this.isLoading.set(false);
   }
 
   private seedDemoData(): void {
-    const sheetId = this.snapshot().activeSheetId;
+    const sheetId = this.summary().activeSheetId;
     const engine = this.engine();
     engine.setCellInput(sheetId, 'A1', 'Product');
     engine.setCellInput(sheetId, 'B1', 'Q1');
@@ -232,12 +243,21 @@ export class SpreadsheetFacade {
   }
 
   private attachEngine(engine: SpreadsheetEngine): void {
-    engine.subscribe(() => this.refreshSnapshot(false));
+    engine.subscribe((event) => {
+      if (event.type === 'sheetChanged' || event.type === 'workbookLoaded') {
+        this.refreshSummary(false);
+        return;
+      }
+      this.revision.update((value) => value + 1);
+    });
   }
 
-  private refreshSnapshot(autosave = true): void {
-    this.snapshot.set(this.engine().getWorkbookSnapshot());
-    this.editorValue.set(this.activeCell().rawInput);
+  private refreshSummary(autosave = true): void {
+    this.summary.set(this.engine().getWorkbookSummary());
+    this.revision.update((value) => value + 1);
+    if (!this.editing()) {
+      this.editorValue.set(this.activeCell().rawInput);
+    }
     if (autosave) {
       this.autosave$.next(this.engine().serialize());
     }
@@ -245,7 +265,11 @@ export class SpreadsheetFacade {
 
   private restore(workbook: SerializedWorkbook, autosave = true): void {
     this.engine().load(workbook);
-    this.refreshSnapshot(autosave);
+    this.refreshSummary(autosave);
+  }
+
+  private async loadXlsxAdapter() {
+    const module = await import('../../../core/spreadsheet/io/xlsx.adapter');
+    return new module.XlsxAdapter();
   }
 }
-

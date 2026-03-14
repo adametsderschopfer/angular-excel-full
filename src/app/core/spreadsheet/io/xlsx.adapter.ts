@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { SerializedWorkbook } from '../models/spreadsheet.types';
+import { CURRENT_WORKBOOK_VERSION, SerializedWorkbook } from '../models/spreadsheet.types';
 
 export class XlsxAdapter {
   import(arrayBuffer: ArrayBuffer): SerializedWorkbook {
@@ -9,7 +9,7 @@ export class XlsxAdapter {
       name: workbook.Props?.Title || 'Imported Workbook',
       activeSheetId: `sheet-${crypto.randomUUID()}`,
       metadata: {
-        version: 1,
+        version: CURRENT_WORKBOOK_VERSION,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         locale: 'ru-RU',
@@ -65,4 +65,3 @@ export class XlsxAdapter {
     return XLSX.write(xlsxWorkbook, { type: 'array', bookType: 'xlsx' });
   }
 }
-

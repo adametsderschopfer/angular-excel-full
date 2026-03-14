@@ -39,5 +39,18 @@ describe('SpreadsheetEngineImpl', () => {
     expect(engine.getCell(sheetId, 'B2').rawInput).toBe('=A2');
     expect(engine.getCell(sheetId, 'B2').display).toBe('3');
   });
-});
 
+  it('recalculates formulas that depend on full ranges', () => {
+    const engine = new SpreadsheetEngineImpl();
+    const sheetId = engine.getWorkbookSummary().activeSheetId;
+
+    engine.setCellInput(sheetId, 'C1', '1');
+    engine.setCellInput(sheetId, 'C2', '2');
+    engine.setCellInput(sheetId, 'C3', '3');
+    engine.setCellInput(sheetId, 'D1', '=SUM(C1:C3)');
+    expect(engine.getCell(sheetId, 'D1').display).toBe('6');
+
+    engine.setCellInput(sheetId, 'C2', '10');
+    expect(engine.getCell(sheetId, 'D1').display).toBe('14');
+  });
+});

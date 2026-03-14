@@ -4,8 +4,8 @@ const DEFAULT_ROW_HEIGHT = 32;
 const DEFAULT_COL_WIDTH = 128;
 const HEADER_HEIGHT = 40;
 const HEADER_WIDTH = 64;
-const OVERSCAN_ROWS = 10;
-const OVERSCAN_COLS = 4;
+const OVERSCAN_ROWS = 4;
+const OVERSCAN_COLS = 2;
 
 @Injectable({ providedIn: 'root' })
 export class GridViewportService {
@@ -83,4 +83,3 @@ export class GridViewportService {
     }
   }
 }
-

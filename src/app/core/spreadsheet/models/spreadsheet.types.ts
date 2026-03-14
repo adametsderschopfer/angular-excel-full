@@ -2,6 +2,7 @@ export type WorkbookId = string;
 export type WorksheetId = string;
 export type StyleId = string;
 export type PackedCellKey = number;
+export const CURRENT_WORKBOOK_VERSION = 2;
 
 export interface SpreadsheetMetadata {
   version: number;
@@ -62,6 +63,7 @@ export interface FormulaParseResult {
   formula: string;
   ast: import('../formula/formula-ast').FormulaAstNode | null;
   references: CellReference[];
+  ranges: RangeReference[];
   volatile: boolean;
   parseError: SpreadsheetErrorValue | null;
 }
@@ -259,5 +261,19 @@ export interface WorkbookSnapshot {
   sheets: WorksheetSnapshot[];
 }
 
-export const EMPTY_VALUE: EmptyValue = Object.freeze({ kind: 'empty' });
+export interface WorksheetSummary {
+  id: WorksheetId;
+  name: string;
+  rowCount: number;
+  colCount: number;
+  frozenPane?: FrozenPane;
+}
 
+export interface WorkbookSummary {
+  workbookId: WorkbookId;
+  name: string;
+  activeSheetId: WorksheetId;
+  sheets: WorksheetSummary[];
+}
+
+export const EMPTY_VALUE: EmptyValue = Object.freeze({ kind: 'empty' });

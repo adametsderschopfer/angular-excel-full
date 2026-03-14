@@ -28,7 +28,7 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
   template: `
     <div class="grid-toolbar">
       <div>
-        <strong>{{ facade.snapshot().name }}</strong>
+        <strong>{{ facade.summary().name }}</strong>
         <span>{{ facade.status() }}</span>
       </div>
       <div class="grid-toolbar__stats">
@@ -68,9 +68,9 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
         }
 
         @for (cell of visibleCells(); track cell.key) {
-          <button
-            type="button"
+          <div
             class="cell"
+            role="gridcell"
             [class.cell--active]="isActive(cell.row, cell.col)"
             [class.cell--selected]="isSelected(cell.row, cell.col)"
             [class.cell--error]="cell.display.startsWith('#')"
@@ -82,7 +82,7 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
             (dblclick)="beginCellEdit(cell.row, cell.col)"
           >
             {{ cell.display }}
-          </button>
+          </div>
         }
 
         @if (facade.editing()) {
@@ -109,6 +109,8 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
         display: grid;
         grid-template-rows: auto minmax(0, 1fr);
         min-height: 0;
+        height: 100%;
+        overflow: hidden;
       }
 
       .grid-toolbar {
@@ -136,6 +138,7 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
         position: relative;
         overflow: auto;
         min-height: 0;
+        height: 100%;
         border-radius: 18px;
         border: 1px solid rgba(27, 31, 35, 0.12);
         background:
@@ -231,6 +234,7 @@ export class SpreadsheetGridComponent implements AfterViewInit {
   readonly facade = inject(SpreadsheetFacade);
   readonly viewportState = inject(GridViewportService);
   readonly destroyRef = inject(DestroyRef);
+  readonly hostRef = inject(ElementRef<HTMLElement>);
   readonly viewportRef = viewChild.required<ElementRef<HTMLDivElement>>('viewport');
   readonly columnLabel = columnIndexToLabel;
 
@@ -245,14 +249,20 @@ export class SpreadsheetGridComponent implements AfterViewInit {
   });
 
   readonly visibleCells = computed(() => {
-    const cells: Array<{ key: string; row: number; col: number; display: string }> = [];
-    for (const row of this.visibleRows()) {
-      for (const col of this.visibleCols()) {
-        const cell = this.facade.cellAt(row, col);
-        cells.push({ key: `${row}:${col}:${cell.display}`, row, col, display: cell.display });
-      }
+    const rows = this.visibleRows();
+    const cols = this.visibleCols();
+    if (rows.length === 0 || cols.length === 0) {
+      return [];
     }
-    return cells;
+
+    return this.facade
+      .getVisibleCells(rows[0], rows.at(-1) ?? rows[0], cols[0], cols.at(-1) ?? cols[0])
+      .map((cell) => ({
+        key: `${cell.row}:${cell.col}`,
+        row: cell.row,
+        col: cell.col,
+        display: cell.display,
+      }));
   });
 
   readonly activeTop = computed(
@@ -261,6 +271,7 @@ export class SpreadsheetGridComponent implements AfterViewInit {
   readonly activeLeft = computed(
     () => this.viewportState.headerWidth + this.viewportState.colOffset(this.facade.selection.activeCell().col),
   );
+  private pendingScrollFrame: number | null = null;
 
   constructor() {
     effect(() => {
@@ -279,10 +290,17 @@ export class SpreadsheetGridComponent implements AfterViewInit {
 
   onScroll(event: Event): void {
     const target = event.target as HTMLDivElement;
-    this.viewportState.updateScroll(target.scrollTop, target.scrollLeft);
+    if (this.pendingScrollFrame !== null) {
+      cancelAnimationFrame(this.pendingScrollFrame);
+    }
+    this.pendingScrollFrame = requestAnimationFrame(() => {
+      this.viewportState.updateScroll(target.scrollTop, target.scrollLeft);
+      this.pendingScrollFrame = null;
+    });
   }
 
   select(row: number, col: number, extend = false): void {
+    this.hostRef.nativeElement.focus();
     this.facade.selectCell(row, col, extend);
   }
 
@@ -387,4 +405,3 @@ export class SpreadsheetGridComponent implements AfterViewInit {
     this.viewportState.ensureVisible(active.row, active.col, this.viewportRef().nativeElement);
   }
 }
-

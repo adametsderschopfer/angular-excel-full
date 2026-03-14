@@ -2,6 +2,7 @@ import {
   CellRecord,
   CellSnapshot,
   CellValue,
+  CURRENT_WORKBOOK_VERSION,
   EngineBatchResult,
   EngineEvent,
   EMPTY_VALUE,
@@ -11,10 +12,12 @@ import {
   SerializedWorksheet,
   SpreadsheetMetadata,
   Workbook,
+  WorkbookSummary,
   WorkbookSnapshot,
   WorksheetData,
   WorksheetId,
   WorksheetSnapshot,
+  WorksheetSummary,
 } from '../models/spreadsheet.types';
 import { formatCellAddress, iterateRange, packCellKey, parseCellAddress } from '../utils/cell-address.util';
 import { FormulaParser } from '../formula/formula-parser';
@@ -30,8 +33,17 @@ type EngineListener = (event: EngineEvent) => void;
 
 export interface SpreadsheetEngine {
   subscribe(listener: EngineListener): () => void;
+  getWorkbookSummary(): WorkbookSummary;
   getWorkbookSnapshot(): WorkbookSnapshot;
+  getVisibleCellSnapshots(
+    sheetId: WorksheetId,
+    startRow: number,
+    endRow: number,
+    startCol: number,
+    endCol: number,
+  ): CellSnapshot[];
   getSheetSnapshot(sheetId?: WorksheetId): WorksheetSnapshot;
+  getCellByCoords(sheetId: WorksheetId, row: number, col: number): CellSnapshot;
   getCell(sheetId: WorksheetId, address: string): CellSnapshot;
   setCellInput(sheetId: WorksheetId, address: string, input: string): EngineBatchResult;
   setCellStyle(sheetId: WorksheetId, address: string, styleId?: string): EngineBatchResult;
@@ -66,6 +78,15 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     return () => this.listeners.delete(listener);
   }
 
+  getWorkbookSummary(): WorkbookSummary {
+    return {
+      workbookId: this.workbook.id,
+      name: this.workbook.name,
+      activeSheetId: this.workbook.activeSheetId,
+      sheets: this.workbook.sheets.map((sheet) => this.toSheetSummary(sheet)),
+    };
+  }
+
   getWorkbookSnapshot(): WorkbookSnapshot {
     return {
       workbookId: this.workbook.id,
@@ -79,10 +100,33 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     return this.toSheetSnapshot(this.mustGetSheet(sheetId));
   }
 
-  getCell(sheetId: WorksheetId, address: string): CellSnapshot {
+  getVisibleCellSnapshots(
+    sheetId: WorksheetId,
+    startRow: number,
+    endRow: number,
+    startCol: number,
+    endCol: number,
+  ): CellSnapshot[] {
     const sheet = this.mustGetSheet(sheetId);
+    const cells: CellSnapshot[] = [];
+    for (let row = startRow; row <= endRow; row += 1) {
+      for (let col = startCol; col <= endCol; col += 1) {
+        const cell = this.worksheetStore.getCell(sheet, row, col);
+        cells.push(cell ? this.toCellSnapshot(cell) : this.createEmptyCellSnapshot(row, col));
+      }
+    }
+    return cells;
+  }
+
+  getCellByCoords(sheetId: WorksheetId, row: number, col: number): CellSnapshot {
+    const sheet = this.mustGetSheet(sheetId);
+    const cell = this.worksheetStore.getCell(sheet, row, col);
+    return cell ? this.toCellSnapshot(cell) : this.createEmptyCellSnapshot(row, col);
+  }
+
+  getCell(sheetId: WorksheetId, address: string): CellSnapshot {
     const { row, col } = parseCellAddress(address);
-    return this.toCellSnapshot(this.worksheetStore.ensureCell(sheet, row, col));
+    return this.getCellByCoords(sheetId, row, col);
   }
 
   setCellInput(sheetId: WorksheetId, address: string, input: string): EngineBatchResult {
@@ -97,7 +141,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
       this.worksheetStore.upsertCell(sheet, nextCell);
       this.graph.updateDependencies(
         this.toNodeKey(sheetId, coordinate.row, coordinate.col),
-        this.expandDependencyKeys(sheetId, nextCell.references),
+        this.expandDependencyKeys(nextCell),
       );
     }
 
@@ -134,7 +178,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
         const col = origin.col + colOffset;
         const cell = this.buildCell(sheetId, row, col, value);
         this.worksheetStore.upsertCell(sheet, cell);
-        this.graph.updateDependencies(this.toNodeKey(sheetId, row, col), this.expandDependencyKeys(sheetId, cell.references));
+        this.graph.updateDependencies(this.toNodeKey(sheetId, row, col), this.expandDependencyKeys(cell));
         changedKeys.add(this.toNodeKey(sheetId, row, col));
         changeCount += 1;
       });
@@ -144,7 +188,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     this.emit({
       type: 'cellsChanged',
       sheetId,
-      changedCells: Array.from(changedKeys).map((node) => node.split('!')[1]),
+      changedCells: Array.from(changedKeys).map((node) => this.toAddressFromNodeKey(node)),
     });
     this.touchMetadata();
     return { changeCount, recalc };
@@ -173,14 +217,14 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
       this.worksheetStore.upsertCell(sheet, nextCell);
       this.graph.updateDependencies(
         this.toNodeKey(sheetId, coordinate.row, coordinate.col),
-        this.expandDependencyKeys(sheetId, nextCell.references),
+        this.expandDependencyKeys(nextCell),
       );
       changed.add(this.toNodeKey(sheetId, coordinate.row, coordinate.col));
       changeCount += 1;
     }
 
     const recalc = this.recalculate(sheetId, changed);
-    this.emit({ type: 'cellsChanged', sheetId, changedCells: Array.from(changed) });
+    this.emit({ type: 'cellsChanged', sheetId, changedCells: Array.from(changed).map((node) => this.toAddressFromNodeKey(node)) });
     this.touchMetadata();
     return { changeCount, recalc };
   }
@@ -330,6 +374,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
         formula: '',
         ast: null,
         references: [],
+        ranges: [],
         volatile: false,
         parseError: null,
       };
@@ -337,29 +382,32 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
 
     try {
       const ast = this.parser.parse(trimmed, sheetId);
-      const { references, volatile } = extractDependencies(ast);
+      const { references, ranges, volatile } = extractDependencies(ast);
       return {
         formula: trimmed,
         ast,
         references,
+        ranges,
         volatile,
         parseError: null,
       };
     } catch (error) {
       if (isSpreadsheetError(error)) {
         return {
-          formula: trimmed,
-          ast: null,
-          references: [],
-          volatile: false,
-          parseError: error,
-        };
+        formula: trimmed,
+        ast: null,
+        references: [],
+        ranges: [],
+        volatile: false,
+        parseError: error,
+      };
       }
 
       return {
         formula: trimmed,
         ast: null,
         references: [],
+        ranges: [],
         volatile: false,
         parseError: ERROR_GENERIC(error instanceof Error ? error.message : 'Invalid formula.'),
       };
@@ -444,7 +492,7 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
         const cell = this.buildCell(sheet.id, serializedCell.row, serializedCell.col, serializedCell.rawInput);
         cell.styleId = serializedCell.styleId;
         targetSheet.cells.set(cell.key, cell);
-        this.graph.updateDependencies(this.toNodeKey(sheet.id, cell.row, cell.col), this.expandDependencyKeys(sheet.id, cell.references));
+        this.graph.updateDependencies(this.toNodeKey(sheet.id, cell.row, cell.col), this.expandDependencyKeys(cell));
       }
     }
 
@@ -478,6 +526,29 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     };
   }
 
+  private createEmptyCellSnapshot(row: number, col: number): CellSnapshot {
+    return {
+      row,
+      col,
+      address: formatCellAddress(row, col),
+      rawInput: '',
+      display: '',
+      value: EMPTY_VALUE,
+      formula: null,
+      error: null,
+    };
+  }
+
+  private toSheetSummary(sheet: WorksheetData): WorksheetSummary {
+    return {
+      id: sheet.id,
+      name: sheet.name,
+      rowCount: sheet.rowCount,
+      colCount: sheet.colCount,
+      frozenPane: sheet.frozenPane,
+    };
+  }
+
   private mustGetSheet(sheetId: WorksheetId): WorksheetData {
     const sheet = this.workbook.sheets.find((item) => item.id === sheetId);
     if (!sheet) {
@@ -490,8 +561,57 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     return `${sheetId}:${row}:${col}`;
   }
 
-  private expandDependencyKeys(sheetId: WorksheetId, references: ReadonlyArray<{ row: number; col: number }>): string[] {
-    return references.map((reference) => this.toNodeKey(sheetId, reference.row, reference.col));
+  private expandDependencyKeys(cell: CellRecord): string[] {
+    const keys = new Set<string>();
+    for (const reference of cell.references) {
+      keys.add(this.toNodeKey(reference.sheetId, reference.row, reference.col));
+    }
+    for (const range of this.extractRangeRefs(cell)) {
+      for (let row = Math.min(range.start.row, range.end.row); row <= Math.max(range.start.row, range.end.row); row += 1) {
+        for (let col = Math.min(range.start.col, range.end.col); col <= Math.max(range.start.col, range.end.col); col += 1) {
+          keys.add(this.toNodeKey(range.sheetId, row, col));
+        }
+      }
+    }
+    return Array.from(keys);
+  }
+
+  private extractRangeRefs(cell: CellRecord) {
+    if (!cell.ast) {
+      return [];
+    }
+    const ranges: Array<{ sheetId: WorksheetId; start: { row: number; col: number }; end: { row: number; col: number } }> = [];
+    const visit = (node: import('../formula/formula-ast').FormulaAstNode): void => {
+      switch (node.type) {
+        case 'RangeReference':
+          ranges.push({
+            sheetId: node.start.sheetId,
+            start: node.start,
+            end: node.end,
+          });
+          break;
+        case 'BinaryExpression':
+          visit(node.left);
+          visit(node.right);
+          break;
+        case 'UnaryExpression':
+          visit(node.argument);
+          break;
+        case 'FunctionCall':
+          node.args.forEach(visit);
+          break;
+        case 'Literal':
+        case 'CellReference':
+          break;
+      }
+    };
+    visit(cell.ast);
+    return ranges;
+  }
+
+  private toAddressFromNodeKey(node: string): string {
+    const [, rowPart, colPart] = node.split(':');
+    return formatCellAddress(Number(rowPart), Number(colPart));
   }
 
   private emit(event: EngineEvent): void {
@@ -550,7 +670,7 @@ export function formatDisplayValue(value: CellValue): string {
 
 function createDefaultWorkbook(): Workbook {
   const metadata: SpreadsheetMetadata = {
-    version: 1,
+    version: CURRENT_WORKBOOK_VERSION,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     locale: 'ru-RU',
@@ -576,4 +696,3 @@ function createDefaultWorkbook(): Workbook {
     },
   };
 }
-
