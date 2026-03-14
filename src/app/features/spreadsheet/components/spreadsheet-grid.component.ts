@@ -7,13 +7,16 @@ import {
   computed,
   effect,
   inject,
+  signal,
   viewChild,
 } from '@angular/core';
-import { fromEvent } from 'rxjs';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { SpreadsheetFacade } from '../services/spreadsheet.facade';
-import { GridViewportService } from '../services/grid-viewport.service';
+import { fromEvent, Subscription } from 'rxjs';
 import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address.util';
+import { GridViewportService } from '../services/grid-viewport.service';
+import { SpreadsheetFacade } from '../services/spreadsheet.facade';
+
+type DragMode = 'selection' | 'fill' | 'col-resize' | 'row-resize' | null;
 
 @Component({
   selector: 'app-spreadsheet-grid',
@@ -26,50 +29,64 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
     '(paste)': 'onPaste($event)',
   },
   template: `
-    <div #viewport class="grid-viewport" (scroll)="onScroll($event)">
-      <div
-        class="grid-surface"
-        [style.width.px]="viewportState.contentWidth() + viewportState.headerWidth"
-        [style.height.px]="viewportState.contentHeight() + viewportState.headerHeight"
-      >
-        <div class="corner"></div>
+    <div class="grid-root">
+      <button type="button" class="corner" title="Select all" (click)="selectAll()"></button>
 
+      <div class="column-headers">
         @for (col of visibleCols(); track col) {
           <div
             class="col-header"
             [class.col-header--active]="isColumnSelected(col)"
-            [style.left.px]="viewportState.headerWidth + viewportState.colOffset(col)"
-            [style.width.px]="viewportState.colWidth()"
+            [style.left.px]="columnHeaderLeft(col)"
+            [style.width.px]="viewportState.getColWidth(col)"
+            (mousedown)="onColumnHeaderMouseDown(col, $event)"
           >
-            {{ columnLabel(col) }}
+            <span>{{ columnLabel(col) }}</span>
+            <button
+              type="button"
+              class="resize-handle resize-handle--col"
+              (mousedown)="startColumnResize(col, $event)"
+            ></button>
           </div>
         }
+      </div>
 
+      <div class="row-headers">
         @for (row of visibleRows(); track row) {
           <div
             class="row-header"
             [class.row-header--active]="isRowSelected(row)"
-            [style.top.px]="viewportState.headerHeight + viewportState.rowOffset(row)"
-            [style.height.px]="viewportState.rowHeight()"
+            [style.top.px]="rowHeaderTop(row)"
+            [style.height.px]="viewportState.getRowHeight(row)"
+            (mousedown)="onRowHeaderMouseDown(row, $event)"
           >
-            {{ row + 1 }}
+            <span>{{ row + 1 }}</span>
+            <button
+              type="button"
+              class="resize-handle resize-handle--row"
+              (mousedown)="startRowResize(row, $event)"
+            ></button>
           </div>
         }
+      </div>
 
+      <div #viewport class="grid-scroll-host" (scroll)="onScroll($event)">
         <div
           #dataLayer
-          class="grid-data"
+          class="grid-canvas"
           role="grid"
-          [style.top.px]="viewportState.headerHeight"
-          [style.left.px]="viewportState.headerWidth"
           [style.width.px]="viewportState.contentWidth()"
           [style.height.px]="viewportState.contentHeight()"
-          [style.--cell-width.px]="viewportState.colWidth()"
-          [style.--cell-height.px]="viewportState.rowHeight()"
-          (click)="onGridPointer($event)"
+          (mousedown)="startSelectionDrag($event)"
           (dblclick)="onGridDoubleClick($event)"
         >
-          <div class="grid-background"></div>
+          @for (line of verticalGridLines(); track line.key) {
+            <div class="grid-line grid-line--v" [style.left.px]="line.offset"></div>
+          }
+
+          @for (line of horizontalGridLines(); track line.key) {
+            <div class="grid-line grid-line--h" [style.top.px]="line.offset"></div>
+          }
 
           <div
             class="selection selection--range"
@@ -79,13 +96,31 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
             [style.height.px]="selectionHeight()"
           ></div>
 
+          @if (fillPreviewBounds(); as preview) {
+            <div
+              class="selection selection--preview"
+              [style.top.px]="preview.top"
+              [style.left.px]="preview.left"
+              [style.width.px]="preview.width"
+              [style.height.px]="preview.height"
+            ></div>
+          }
+
           <div
             class="selection selection--active"
             [style.top.px]="activeTop()"
             [style.left.px]="activeLeft()"
-            [style.width.px]="viewportState.colWidth()"
-            [style.height.px]="viewportState.rowHeight()"
+            [style.width.px]="activeWidth()"
+            [style.height.px]="activeHeight()"
           ></div>
+
+          <button
+            type="button"
+            class="fill-handle"
+            [style.top.px]="fillHandleTop()"
+            [style.left.px]="fillHandleLeft()"
+            (mousedown)="startFillDrag($event)"
+          ></button>
 
           @for (cell of visibleCells(); track cell.key) {
             <div
@@ -93,8 +128,8 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
               [class.cell-content--error]="cell.display.startsWith('#')"
               [style.top.px]="viewportState.rowOffset(cell.row)"
               [style.left.px]="viewportState.colOffset(cell.col)"
-              [style.width.px]="viewportState.colWidth() - 1"
-              [style.height.px]="viewportState.rowHeight() - 1"
+              [style.width.px]="viewportState.getColWidth(cell.col) - 1"
+              [style.height.px]="viewportState.getRowHeight(cell.row) - 1"
               [style.font-weight]="cell.style.fontWeight ?? 'normal'"
               [style.font-style]="cell.style.italic ? 'italic' : 'normal'"
               [style.text-decoration]="cell.style.underline ? 'underline' : 'none'"
@@ -113,8 +148,8 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
               class="cell-editor"
               [style.top.px]="activeTop()"
               [style.left.px]="activeLeft()"
-              [style.width.px]="viewportState.colWidth() - 2"
-              [style.height.px]="viewportState.rowHeight() - 2"
+              [style.width.px]="activeWidth() - 2"
+              [style.height.px]="activeHeight() - 2"
               [value]="facade.editorValue()"
               autofocus
               (input)="onEditorInput($event)"
@@ -138,24 +173,20 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
         background: #ffffff;
       }
 
-      .grid-viewport {
+      .grid-root {
         position: relative;
         height: 100%;
-        overflow: auto;
         background: #ffffff;
-      }
-
-      .grid-surface {
-        position: relative;
+        user-select: none;
       }
 
       .corner,
       .col-header,
       .row-header {
-        position: sticky;
-        z-index: 6;
-        display: grid;
-        place-items: center;
+        position: absolute;
+        display: flex;
+        align-items: center;
+        justify-content: center;
         background: #f3f3f3;
         color: #3b3b3b;
         font: 600 0.74rem/1 'Segoe UI', sans-serif;
@@ -164,19 +195,53 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
       }
 
       .corner {
-        inset: 0 auto auto 0;
-        width: 64px;
-        height: 40px;
+        top: 0;
+        left: 0;
+        z-index: 8;
+        width: 48px;
+        height: 28px;
+        padding: 0;
+        border-top: 0;
+        border-left: 0;
+        cursor: pointer;
+      }
+
+      .corner::before {
+        content: '';
+        width: 0;
+        height: 0;
+        border-right: 10px solid transparent;
+        border-bottom: 10px solid #b6b6b6;
+      }
+
+      .column-headers {
+        position: absolute;
+        top: 0;
+        left: 48px;
+        right: 0;
+        height: 28px;
+        overflow: hidden;
+        z-index: 7;
+      }
+
+      .row-headers {
+        position: absolute;
+        top: 28px;
+        left: 0;
+        bottom: 0;
+        width: 48px;
+        overflow: hidden;
+        z-index: 7;
       }
 
       .col-header {
         top: 0;
-        height: 40px;
+        height: 28px;
       }
 
       .row-header {
         left: 0;
-        width: 64px;
+        width: 48px;
       }
 
       .col-header--active,
@@ -185,30 +250,34 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
         color: #0f5d2f;
       }
 
-      .grid-data {
+      .grid-scroll-host {
         position: absolute;
-        overflow: hidden;
+        inset: 28px 0 0 48px;
+        overflow: auto;
+        background: #ffffff;
       }
 
-      .grid-background {
+      .grid-canvas {
+        position: relative;
+        background: #ffffff;
+      }
+
+      .grid-line {
         position: absolute;
-        inset: 0;
-        background-image:
-          repeating-linear-gradient(
-            0deg,
-            transparent 0,
-            transparent calc(var(--cell-height) - 1px),
-            #ebebeb calc(var(--cell-height) - 1px),
-            #ebebeb var(--cell-height)
-          ),
-          repeating-linear-gradient(
-            90deg,
-            transparent 0,
-            transparent calc(var(--cell-width) - 1px),
-            #ebebeb calc(var(--cell-width) - 1px),
-            #ebebeb var(--cell-width)
-          );
+        background: #ebebeb;
         pointer-events: none;
+      }
+
+      .grid-line--v {
+        top: 0;
+        width: 1px;
+        height: 100%;
+      }
+
+      .grid-line--h {
+        left: 0;
+        width: 100%;
+        height: 1px;
       }
 
       .cell-content {
@@ -237,10 +306,50 @@ import { columnIndexToLabel } from '../../../core/spreadsheet/utils/cell-address
         background: rgba(33, 115, 70, 0.08);
       }
 
+      .selection--preview {
+        z-index: 3;
+        border: 2px dashed rgba(33, 115, 70, 0.65);
+        background: rgba(33, 115, 70, 0.03);
+      }
+
       .selection--active {
         z-index: 4;
         border: 2px solid #217346;
         box-shadow: inset 0 0 0 1px #ffffff;
+      }
+
+      .fill-handle {
+        position: absolute;
+        z-index: 5;
+        width: 7px;
+        height: 7px;
+        padding: 0;
+        border: 1px solid #ffffff;
+        background: #217346;
+        cursor: crosshair;
+      }
+
+      .resize-handle {
+        position: absolute;
+        padding: 0;
+        border: 0;
+        background: transparent;
+      }
+
+      .resize-handle--col {
+        top: 0;
+        right: -3px;
+        width: 6px;
+        height: 100%;
+        cursor: col-resize;
+      }
+
+      .resize-handle--row {
+        left: 0;
+        bottom: -3px;
+        width: 100%;
+        height: 6px;
+        cursor: row-resize;
       }
 
       .cell-editor {
@@ -293,21 +402,87 @@ export class SpreadsheetGridComponent implements AfterViewInit {
       }));
   });
 
+  readonly verticalGridLines = computed(() => {
+    const cols = this.visibleCols();
+    if (cols.length === 0) {
+      return [];
+    }
+
+    const lines = cols.map((col) => ({
+      key: `c${col}`,
+      offset: this.viewportState.colOffset(col),
+    }));
+    const last = cols.at(-1) ?? 0;
+    lines.push({
+      key: `c${last + 1}`,
+      offset: this.viewportState.colOffset(last) + this.viewportState.getColWidth(last),
+    });
+    return lines;
+  });
+
+  readonly horizontalGridLines = computed(() => {
+    const rows = this.visibleRows();
+    if (rows.length === 0) {
+      return [];
+    }
+
+    const lines = rows.map((row) => ({
+      key: `r${row}`,
+      offset: this.viewportState.rowOffset(row),
+    }));
+    const last = rows.at(-1) ?? 0;
+    lines.push({
+      key: `r${last + 1}`,
+      offset: this.viewportState.rowOffset(last) + this.viewportState.getRowHeight(last),
+    });
+    return lines;
+  });
+
   readonly selectionTop = computed(() => this.viewportState.rowOffset(this.facade.selection.normalized().startRow));
   readonly selectionLeft = computed(() => this.viewportState.colOffset(this.facade.selection.normalized().startCol));
-  readonly selectionWidth = computed(
-    () =>
-      (this.facade.selection.normalized().endCol - this.facade.selection.normalized().startCol + 1) *
-      this.viewportState.colWidth(),
+  readonly selectionWidth = computed(() =>
+    this.viewportState.rangeWidth(
+      this.facade.selection.normalized().startCol,
+      this.facade.selection.normalized().endCol,
+    ),
   );
-  readonly selectionHeight = computed(
-    () =>
-      (this.facade.selection.normalized().endRow - this.facade.selection.normalized().startRow + 1) *
-      this.viewportState.rowHeight(),
+  readonly selectionHeight = computed(() =>
+    this.viewportState.rangeHeight(
+      this.facade.selection.normalized().startRow,
+      this.facade.selection.normalized().endRow,
+    ),
   );
   readonly activeTop = computed(() => this.viewportState.rowOffset(this.facade.selection.activeCell().row));
   readonly activeLeft = computed(() => this.viewportState.colOffset(this.facade.selection.activeCell().col));
+  readonly activeWidth = computed(() => this.viewportState.getColWidth(this.facade.selection.activeCell().col));
+  readonly activeHeight = computed(() => this.viewportState.getRowHeight(this.facade.selection.activeCell().row));
+  readonly fillHandleTop = computed(() => this.selectionTop() + this.selectionHeight() - 4);
+  readonly fillHandleLeft = computed(() => this.selectionLeft() + this.selectionWidth() - 4);
+  readonly dragMode = signal<DragMode>(null);
+  readonly fillPreviewTarget = signal<{ row: number; col: number } | null>(null);
+  readonly fillPreviewBounds = computed(() => {
+    const target = this.fillPreviewTarget();
+    if (!target) {
+      return null;
+    }
+
+    const range = this.facade.selection.normalized();
+    const topRow = Math.min(range.startRow, target.row);
+    const bottomRow = Math.max(range.endRow, target.row);
+    const leftCol = Math.min(range.startCol, target.col);
+    const rightCol = Math.max(range.endCol, target.col);
+
+    return {
+      top: this.viewportState.rowOffset(topRow),
+      left: this.viewportState.colOffset(leftCol),
+      width: this.viewportState.rangeWidth(leftCol, rightCol),
+      height: this.viewportState.rangeHeight(topRow, bottomRow),
+    };
+  });
+
+  private dragSubscription: Subscription | null = null;
   private pendingScrollFrame: number | null = null;
+  private resizeOrigin = { row: -1, col: -1, startX: 0, startY: 0, startSize: 0 };
 
   constructor() {
     effect(() => {
@@ -335,13 +510,114 @@ export class SpreadsheetGridComponent implements AfterViewInit {
     });
   }
 
-  onGridPointer(event: MouseEvent): void {
+  onColumnHeaderMouseDown(col: number, event: MouseEvent): void {
+    if ((event.target as HTMLElement).closest('.resize-handle')) {
+      return;
+    }
+    event.preventDefault();
+    this.hostRef.nativeElement.focus();
+    this.facade.selectColumn(col);
+  }
+
+  onRowHeaderMouseDown(row: number, event: MouseEvent): void {
+    if ((event.target as HTMLElement).closest('.resize-handle')) {
+      return;
+    }
+    event.preventDefault();
+    this.hostRef.nativeElement.focus();
+    this.facade.selectRow(row);
+  }
+
+  selectAll(): void {
+    this.hostRef.nativeElement.focus();
+    this.facade.selectAll();
+  }
+
+  startSelectionDrag(event: MouseEvent): void {
+    if (event.button !== 0) {
+      return;
+    }
+
     this.hostRef.nativeElement.focus();
     const coordinate = this.resolvePointerCoordinate(event);
     if (!coordinate) {
       return;
     }
+
+    event.preventDefault();
+    this.dragMode.set('selection');
     this.facade.selectCell(coordinate.row, coordinate.col, event.shiftKey);
+    this.bindWindowDrag((moveEvent) => {
+      const next = this.resolvePointerCoordinate(moveEvent);
+      if (next) {
+        this.facade.selectCell(next.row, next.col, true);
+      }
+    });
+  }
+
+  startFillDrag(event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.dragMode.set('fill');
+    const range = this.facade.selection.normalized();
+    this.fillPreviewTarget.set({ row: range.endRow, col: range.endCol });
+    this.bindWindowDrag(
+      (moveEvent) => {
+        const next = this.resolvePointerCoordinate(moveEvent);
+        if (next) {
+          this.fillPreviewTarget.set(next);
+        }
+      },
+      (upEvent) => {
+        const coordinate = this.fillPreviewTarget() ?? this.resolvePointerCoordinate(upEvent);
+        this.fillPreviewTarget.set(null);
+        if (coordinate) {
+          this.facade.autofillSelectionTo(coordinate.row, coordinate.col);
+        }
+      },
+    );
+  }
+
+  startColumnResize(col: number, event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.dragMode.set('col-resize');
+    this.resizeOrigin = {
+      row: -1,
+      col,
+      startX: event.clientX,
+      startY: event.clientY,
+      startSize: this.viewportState.getColWidth(col),
+    };
+    this.bindWindowDrag(
+      (moveEvent) => {
+        this.viewportState.setColWidth(col, this.resizeOrigin.startSize + (moveEvent.clientX - this.resizeOrigin.startX));
+      },
+      () => {
+        this.facade.resizeColumn(col, this.viewportState.getColWidth(col));
+      },
+    );
+  }
+
+  startRowResize(row: number, event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.dragMode.set('row-resize');
+    this.resizeOrigin = {
+      row,
+      col: -1,
+      startX: event.clientX,
+      startY: event.clientY,
+      startSize: this.viewportState.getRowHeight(row),
+    };
+    this.bindWindowDrag(
+      (moveEvent) => {
+        this.viewportState.setRowHeight(row, this.resizeOrigin.startSize + (moveEvent.clientY - this.resizeOrigin.startY));
+      },
+      () => {
+        this.facade.resizeRow(row, this.viewportState.getRowHeight(row));
+      },
+    );
   }
 
   onGridDoubleClick(event: MouseEvent): void {
@@ -364,9 +640,10 @@ export class SpreadsheetGridComponent implements AfterViewInit {
       return;
     }
 
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'b') {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'd') {
       event.preventDefault();
-      this.facade.applyStyleToSelection({ fontWeight: this.facade.activeCellStyle().fontWeight === 'bold' ? 'normal' : 'bold' });
+      const range = this.facade.selection.normalized();
+      this.facade.autofillSelectionTo(range.endRow + 1, range.endCol);
       return;
     }
 
@@ -441,21 +718,72 @@ export class SpreadsheetGridComponent implements AfterViewInit {
     return col >= range.startCol && col <= range.endCol;
   }
 
+  columnHeaderLeft(col: number): number {
+    return this.viewportState.colOffset(col) - this.viewportState.scrollLeft();
+  }
+
+  rowHeaderTop(row: number): number {
+    return this.viewportState.rowOffset(row) - this.viewportState.scrollTop();
+  }
+
   private resolvePointerCoordinate(event: MouseEvent): { row: number; col: number } | null {
     const rect = this.dataLayerRef().nativeElement.getBoundingClientRect();
-    const x = event.clientX - rect.left;
-    const y = event.clientY - rect.top;
+    const x = this.viewportState.scrollLeft() + event.clientX - rect.left;
+    const y = this.viewportState.scrollTop() + event.clientY - rect.top;
     if (x < 0 || y < 0) {
       return null;
     }
 
-    const row = Math.floor(y / this.viewportState.rowHeight());
-    const col = Math.floor(x / this.viewportState.colWidth());
+    const row = this.viewportState.rowAt(y);
+    const col = this.viewportState.colAt(x);
     if (row < 0 || col < 0 || row >= this.facade.activeSheet().rowCount || col >= this.facade.activeSheet().colCount) {
       return null;
     }
 
     return { row, col };
+  }
+
+  private bindWindowDrag(onMove: (event: MouseEvent) => void, onUp?: (event: MouseEvent) => void): void {
+    this.dragSubscription?.unsubscribe();
+    const move$ = fromEvent<MouseEvent>(window, 'mousemove').subscribe((event) => {
+      this.autoscroll(event);
+      onMove(event);
+    });
+    const up$ = fromEvent<MouseEvent>(window, 'mouseup').subscribe((event) => {
+      this.dragSubscription?.unsubscribe();
+      this.dragSubscription = null;
+      this.dragMode.set(null);
+      onUp?.(event);
+    });
+    this.dragSubscription = new Subscription();
+    this.dragSubscription.add(move$);
+    this.dragSubscription.add(up$);
+  }
+
+  private autoscroll(event: MouseEvent): void {
+    const viewport = this.viewportRef().nativeElement;
+    const rect = viewport.getBoundingClientRect();
+    const threshold = 28;
+    let deltaX = 0;
+    let deltaY = 0;
+
+    if (event.clientX < rect.left + threshold) {
+      deltaX = -Math.min(24, rect.left + threshold - event.clientX);
+    } else if (event.clientX > rect.right - threshold) {
+      deltaX = Math.min(24, event.clientX - (rect.right - threshold));
+    }
+
+    if (event.clientY < rect.top + threshold) {
+      deltaY = -Math.min(18, rect.top + threshold - event.clientY);
+    } else if (event.clientY > rect.bottom - threshold) {
+      deltaY = Math.min(18, event.clientY - (rect.bottom - threshold));
+    }
+
+    if (deltaX !== 0 || deltaY !== 0) {
+      viewport.scrollLeft += deltaX;
+      viewport.scrollTop += deltaY;
+      this.viewportState.updateScroll(viewport.scrollTop, viewport.scrollLeft);
+    }
   }
 
   private scrollActiveIntoView(): void {

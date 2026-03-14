@@ -15,7 +15,6 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
           <div class="titlebar__logo">X</div>
           <div class="titlebar__meta">
             <strong>{{ facade.summary().name }}</strong>
-            <span>{{ facade.status() }}</span>
           </div>
         </div>
 
@@ -104,17 +103,11 @@ import { SpreadsheetFacade } from '../services/spreadsheet.facade';
 
       .titlebar__meta {
         display: flex;
-        flex-direction: column;
-        gap: 1px;
+        align-items: center;
       }
 
       .titlebar__meta strong {
         font: 600 0.9rem/1.1 'Segoe UI', sans-serif;
-      }
-
-      .titlebar__meta span {
-        font: 400 0.74rem/1 'Segoe UI', sans-serif;
-        opacity: 0.88;
       }
 
       .titlebar__actions,

@@ -12,12 +12,14 @@ import { CsvAdapter } from '../../../core/spreadsheet/io/csv.adapter';
 import { IndexedDbWorkbookRepository } from '../../../core/spreadsheet/io/indexeddb-workbook.repository';
 import { formatCellAddress } from '../../../core/spreadsheet/utils/cell-address.util';
 import { SelectionModel } from '../state/selection-model';
+import { GridViewportService } from './grid-viewport.service';
 import { UndoRedoService } from './undo-redo.service';
 
 @Injectable({ providedIn: 'root' })
 export class SpreadsheetFacade {
   private readonly destroyRef = inject(DestroyRef);
   private readonly history = inject(UndoRedoService);
+  private readonly viewport = inject(GridViewportService);
   private readonly repository = new IndexedDbWorkbookRepository();
   private readonly csv = new CsvAdapter();
   private readonly autosave$ = new Subject<SerializedWorkbook>();
@@ -72,6 +74,27 @@ export class SpreadsheetFacade {
     }
     if (!this.editing()) {
       this.editorValue.set(this.cellAt(row, col).rawInput);
+    }
+  }
+
+  selectRow(row: number): void {
+    this.selection.selectRow(row, this.activeSheet().colCount);
+    if (!this.editing()) {
+      this.editorValue.set(this.cellAt(row, 0).rawInput);
+    }
+  }
+
+  selectColumn(col: number): void {
+    this.selection.selectColumn(col, this.activeSheet().rowCount);
+    if (!this.editing()) {
+      this.editorValue.set(this.cellAt(0, col).rawInput);
+    }
+  }
+
+  selectAll(): void {
+    this.selection.selectAll(this.activeSheet().rowCount, this.activeSheet().colCount);
+    if (!this.editing()) {
+      this.editorValue.set(this.cellAt(0, 0).rawInput);
     }
   }
 
@@ -156,6 +179,48 @@ export class SpreadsheetFacade {
       redo: () => this.restore(after, false),
     });
     this.refreshSummary();
+  }
+
+  autofillSelectionTo(row: number, col: number): void {
+    const range = this.selection.normalized();
+    const before = this.engine().serialize();
+    this.engine().autofillRange(
+      this.activeSheet().id,
+      formatCellAddress(range.startRow, range.startCol),
+      formatCellAddress(range.endRow, range.endCol),
+      formatCellAddress(row, col),
+    );
+    const after = this.engine().serialize();
+    this.history.record({
+      label: 'Автозаполнение диапазона',
+      undo: () => this.restore(before, false),
+      redo: () => this.restore(after, false),
+    });
+    this.refreshSummary();
+  }
+
+  resizeColumn(column: number, width: number): void {
+    const before = this.engine().serialize();
+    this.engine().resizeColumn(this.activeSheet().id, column, width);
+    const after = this.engine().serialize();
+    this.history.record({
+      label: 'Изменение ширины колонки',
+      undo: () => this.restore(before, false),
+      redo: () => this.restore(after, false),
+    });
+    this.refreshSummary(false);
+  }
+
+  resizeRow(row: number, height: number): void {
+    const before = this.engine().serialize();
+    this.engine().resizeRow(this.activeSheet().id, row, height);
+    const after = this.engine().serialize();
+    this.history.record({
+      label: 'Изменение высоты строки',
+      undo: () => this.restore(before, false),
+      redo: () => this.restore(after, false),
+    });
+    this.refreshSummary(false);
   }
 
   pasteTsv(tsv: string): void {
@@ -291,6 +356,8 @@ export class SpreadsheetFacade {
 
   private refreshSummary(autosave = true): void {
     this.summary.set(this.engine().getWorkbookSummary());
+    const sheetSnapshot = this.engine().getSheetSnapshot(this.summary().activeSheetId);
+    this.viewport.loadSheetMetrics(sheetSnapshot.rowMeta, sheetSnapshot.colMeta);
     this.revision.update((value) => value + 1);
     if (!this.editing()) {
       this.editorValue.set(this.activeCell().rawInput);

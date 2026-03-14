@@ -43,6 +43,33 @@ export class SelectionModel {
     }));
   }
 
+  selectRow(row: number, totalCols: number): void {
+    this.state.set({
+      anchor: { row, col: 0 },
+      focus: { row, col: Math.max(0, totalCols - 1) },
+      mode: 'row',
+    });
+  }
+
+  selectColumn(col: number, totalRows: number): void {
+    this.state.set({
+      anchor: { row: 0, col },
+      focus: { row: Math.max(0, totalRows - 1), col },
+      mode: 'column',
+    });
+  }
+
+  selectAll(totalRows: number, totalCols: number): void {
+    this.state.set({
+      anchor: { row: 0, col: 0 },
+      focus: {
+        row: Math.max(0, totalRows - 1),
+        col: Math.max(0, totalCols - 1),
+      },
+      mode: 'range',
+    });
+  }
+
   move(rowDelta: number, colDelta: number, maxRows: number, maxCols: number, extend = false): void {
     const nextRow = clamp(this.activeCell().row + rowDelta, 0, Math.max(0, maxRows - 1));
     const nextCol = clamp(this.activeCell().col + colDelta, 0, Math.max(0, maxCols - 1));
@@ -62,4 +89,3 @@ export class SelectionModel {
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
-

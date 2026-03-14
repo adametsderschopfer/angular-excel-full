@@ -26,7 +26,11 @@ import { FormulaParser } from '../formula/formula-parser';
 import { extractDependencies } from '../formula/formula-dependency-extractor';
 import { FormulaEvaluator } from '../formula/formula-evaluator';
 import { DependencyGraph } from '../graph/dependency-graph';
-import { FunctionRegistry, RangeValue } from '../functions/function-registry';
+import {
+  FunctionRegistry,
+  RangeValue,
+  SpreadsheetFunctionDefinition,
+} from '../functions/function-registry';
 import { ERROR_CIRCULAR, ERROR_GENERIC, ERROR_REF, isSpreadsheetError } from '../formula/spreadsheet-errors';
 import { WorksheetStore } from '../storage/worksheet-store';
 import { RelativeReferenceAdjuster } from './relative-reference-adjuster';
@@ -35,6 +39,7 @@ type EngineListener = (event: EngineEvent) => void;
 
 export interface SpreadsheetEngine {
   subscribe(listener: EngineListener): () => void;
+  listFunctions(): SpreadsheetFunctionDefinition[];
   getWorkbookSummary(): WorkbookSummary;
   getWorkbookSnapshot(): WorkbookSnapshot;
   getVisibleStoredCellSnapshots(
@@ -55,6 +60,14 @@ export interface SpreadsheetEngine {
     patch: CellStylePatch,
   ): EngineBatchResult;
   clearRangeContents(sheetId: WorksheetId, startAddress: string, endAddress: string): EngineBatchResult;
+  autofillRange(
+    sheetId: WorksheetId,
+    sourceStartAddress: string,
+    sourceEndAddress: string,
+    targetEndAddress: string,
+  ): EngineBatchResult;
+  resizeColumn(sheetId: WorksheetId, column: number, width: number): EngineBatchResult;
+  resizeRow(sheetId: WorksheetId, row: number, height: number): EngineBatchResult;
   pasteTsv(sheetId: WorksheetId, startAddress: string, tsv: string): EngineBatchResult;
   fillDown(sheetId: WorksheetId, sourceAddress: string, targetAddress: string): EngineBatchResult;
   recalculate(sheetId?: WorksheetId): RecalcResult;
@@ -84,6 +97,10 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
   subscribe(listener: EngineListener): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  listFunctions(): SpreadsheetFunctionDefinition[] {
+    return this.functions.list();
   }
 
   getWorkbookSummary(): WorkbookSummary {
@@ -214,6 +231,85 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
     });
     this.touchMetadata();
     return { changeCount: changed.size, recalc };
+  }
+
+  autofillRange(
+    sheetId: WorksheetId,
+    sourceStartAddress: string,
+    sourceEndAddress: string,
+    targetEndAddress: string,
+  ): EngineBatchResult {
+    const sheet = this.mustGetSheet(sheetId);
+    const sourceStart = parseCellAddress(sourceStartAddress);
+    const sourceEnd = parseCellAddress(sourceEndAddress);
+    const targetEnd = parseCellAddress(targetEndAddress);
+    const sourceRange = normalizeRange(sourceStart, sourceEnd);
+    const fullRange = normalizeRange(sourceStart, targetEnd);
+    const sourceHeight = sourceRange.endRow - sourceRange.startRow + 1;
+    const sourceWidth = sourceRange.endCol - sourceRange.startCol + 1;
+    const changed = new Set<string>();
+
+    for (let row = fullRange.startRow; row <= fullRange.endRow; row += 1) {
+      for (let col = fullRange.startCol; col <= fullRange.endCol; col += 1) {
+        const insideSource =
+          row >= sourceRange.startRow &&
+          row <= sourceRange.endRow &&
+          col >= sourceRange.startCol &&
+          col <= sourceRange.endCol;
+
+        if (insideSource) {
+          continue;
+        }
+
+        const sourceRow = sourceRange.startRow + ((row - sourceRange.startRow) % sourceHeight);
+        const sourceCol = sourceRange.startCol + ((col - sourceRange.startCol) % sourceWidth);
+        const sourceCell = this.worksheetStore.getCell(sheet, sourceRow, sourceCol);
+        const styleId = sourceCell?.styleId;
+
+        if (!sourceCell) {
+          continue;
+        }
+
+        const nextInput = sourceCell.formula
+          ? this.adjuster.adjustFormula(sourceCell.formula, row - sourceRow, col - sourceCol)
+          : sourceCell.rawInput;
+        const nextCell = this.buildCell(sheetId, row, col, nextInput, styleId);
+        this.worksheetStore.upsertCell(sheet, nextCell);
+        this.graph.updateDependencies(this.toNodeKey(sheetId, row, col), this.expandDependencyKeys(nextCell));
+        changed.add(this.toNodeKey(sheetId, row, col));
+      }
+    }
+
+    const recalc = this.recalculate(sheetId, changed);
+    this.emit({
+      type: 'cellsChanged',
+      sheetId,
+      changedCells: Array.from(changed).map((node) => this.toAddressFromNodeKey(node)),
+    });
+    this.touchMetadata();
+    return { changeCount: changed.size, recalc };
+  }
+
+  resizeColumn(sheetId: WorksheetId, column: number, width: number): EngineBatchResult {
+    const sheet = this.mustGetSheet(sheetId);
+    sheet.colMeta.set(column, {
+      ...(sheet.colMeta.get(column) ?? {}),
+      width,
+    });
+    this.emit({ type: 'sheetChanged', sheetId });
+    this.touchMetadata();
+    return { changeCount: 1, recalc: { recalculated: [], cycles: [] } };
+  }
+
+  resizeRow(sheetId: WorksheetId, row: number, height: number): EngineBatchResult {
+    const sheet = this.mustGetSheet(sheetId);
+    sheet.rowMeta.set(row, {
+      ...(sheet.rowMeta.get(row) ?? {}),
+      height,
+    });
+    this.emit({ type: 'sheetChanged', sheetId });
+    this.touchMetadata();
+    return { changeCount: 1, recalc: { recalculated: [], cycles: [] } };
   }
 
   pasteTsv(sheetId: WorksheetId, startAddress: string, tsv: string): EngineBatchResult {
@@ -797,6 +893,18 @@ function stableObject(value: object): object {
       .filter(([, item]) => item !== undefined && item !== null)
       .sort(([left], [right]) => left.localeCompare(right)),
   );
+}
+
+function normalizeRange(
+  start: { row: number; col: number },
+  end: { row: number; col: number },
+): { startRow: number; endRow: number; startCol: number; endCol: number } {
+  return {
+    startRow: Math.min(start.row, end.row),
+    endRow: Math.max(start.row, end.row),
+    startCol: Math.min(start.col, end.col),
+    endCol: Math.max(start.col, end.col),
+  };
 }
 
 function createDefaultWorkbook(): Workbook {
