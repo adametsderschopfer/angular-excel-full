@@ -1,0 +1,251 @@
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import { Subject, debounceTime } from 'rxjs';
+import { SerializedWorkbook } from '../../../core/spreadsheet/models/spreadsheet.types';
+import { SpreadsheetEngine, SpreadsheetEngineImpl } from '../../../core/spreadsheet/engine/spreadsheet-engine';
+import { CsvAdapter } from '../../../core/spreadsheet/io/csv.adapter';
+import { IndexedDbWorkbookRepository } from '../../../core/spreadsheet/io/indexeddb-workbook.repository';
+import { XlsxAdapter } from '../../../core/spreadsheet/io/xlsx.adapter';
+import { formatCellAddress, packCellKey } from '../../../core/spreadsheet/utils/cell-address.util';
+import { SelectionModel } from '../state/selection-model';
+import { UndoRedoService } from './undo-redo.service';
+
+@Injectable({ providedIn: 'root' })
+export class SpreadsheetFacade {
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly history = inject(UndoRedoService);
+  private readonly repository = new IndexedDbWorkbookRepository();
+  private readonly csv = new CsvAdapter();
+  private readonly xlsx = new XlsxAdapter();
+  private readonly autosave$ = new Subject<SerializedWorkbook>();
+
+  readonly selection = new SelectionModel();
+  readonly engine = signal<SpreadsheetEngine>(new SpreadsheetEngineImpl());
+  readonly snapshot = signal(this.engine().getWorkbookSnapshot());
+  readonly editing = signal(false);
+  readonly editorValue = signal('');
+  readonly isLoading = signal(false);
+  readonly status = signal('Client-side spreadsheet engine ready');
+
+  readonly activeSheet = computed(
+    () => this.snapshot().sheets.find((sheet) => sheet.id === this.snapshot().activeSheetId) ?? this.snapshot().sheets[0],
+  );
+  readonly activeCellAddress = computed(() => {
+    const active = this.selection.activeCell();
+    return formatCellAddress(active.row, active.col);
+  });
+  readonly activeCell = computed(() => this.cellAt(this.selection.activeCell().row, this.selection.activeCell().col));
+
+  constructor() {
+    this.attachEngine(this.engine());
+    this.autosave$.pipe(debounceTime(400)).subscribe((workbook) => {
+      void this.repository.save(workbook);
+    });
+    this.destroyRef.onDestroy(() => this.autosave$.complete());
+    void this.bootstrap();
+  }
+
+  cellAt(row: number, col: number) {
+    return this.activeSheet().cells.get(packCellKey(row, col)) ?? {
+      row,
+      col,
+      address: formatCellAddress(row, col),
+      rawInput: '',
+      display: '',
+      value: { kind: 'empty' } as const,
+      formula: null,
+      error: null,
+    };
+  }
+
+  selectCell(row: number, col: number, extend = false): void {
+    if (extend) {
+      this.selection.extendTo(row, col);
+    } else {
+      this.selection.setActive(row, col);
+    }
+    if (!this.editing()) {
+      this.editorValue.set(this.cellAt(row, col).rawInput);
+    }
+  }
+
+  startEdit(seed?: string): void {
+    this.editing.set(true);
+    this.editorValue.set(seed ?? this.activeCell().rawInput);
+  }
+
+  updateEditorValue(value: string): void {
+    this.editorValue.set(value);
+  }
+
+  cancelEdit(): void {
+    this.editing.set(false);
+    this.editorValue.set(this.activeCell().rawInput);
+  }
+
+  commitEditorValue(nextValue = this.editorValue()): void {
+    const address = this.activeCellAddress();
+    const before = this.engine().serialize();
+    this.engine().setCellInput(this.activeSheet().id, address, nextValue);
+    const after = this.engine().serialize();
+    this.history.record({
+      label: `Изменение ${address}`,
+      undo: () => this.restore(before, false),
+      redo: () => this.restore(after, false),
+    });
+    this.editing.set(false);
+    this.refreshSnapshot();
+  }
+
+  moveSelection(rowDelta: number, colDelta: number, extend = false): void {
+    this.selection.move(rowDelta, colDelta, this.activeSheet().rowCount, this.activeSheet().colCount, extend);
+    if (!this.editing()) {
+      this.editorValue.set(this.activeCell().rawInput);
+    }
+  }
+
+  copySelectionAsTsv(): string {
+    const range = this.selection.normalized();
+    const lines: string[] = [];
+    for (let row = range.startRow; row <= range.endRow; row += 1) {
+      const values: string[] = [];
+      for (let col = range.startCol; col <= range.endCol; col += 1) {
+        values.push(this.cellAt(row, col).rawInput);
+      }
+      lines.push(values.join('\t'));
+    }
+    return lines.join('\n');
+  }
+
+  pasteTsv(tsv: string): void {
+    const before = this.engine().serialize();
+    this.engine().pasteTsv(this.activeSheet().id, this.activeCellAddress(), tsv);
+    const after = this.engine().serialize();
+    this.history.record({
+      label: `Вставка ${this.activeCellAddress()}`,
+      undo: () => this.restore(before, false),
+      redo: () => this.restore(after, false),
+    });
+    this.refreshSnapshot();
+  }
+
+  fillSelectionDown(): void {
+    const range = this.selection.normalized();
+    const before = this.engine().serialize();
+    this.engine().fillDown(
+      this.activeSheet().id,
+      formatCellAddress(range.startRow, range.startCol),
+      formatCellAddress(range.endRow, range.endCol),
+    );
+    const after = this.engine().serialize();
+    this.history.record({
+      label: 'Автозаполнение',
+      undo: () => this.restore(before, false),
+      redo: () => this.restore(after, false),
+    });
+    this.refreshSnapshot();
+  }
+
+  undo(): void {
+    this.history.undo();
+    this.refreshSnapshot(false);
+  }
+
+  redo(): void {
+    this.history.redo();
+    this.refreshSnapshot(false);
+  }
+
+  exportCsv(): Blob {
+    return new Blob([this.csv.export(this.engine().serialize(), this.activeSheet().id)], {
+      type: 'text/csv;charset=utf-8',
+    });
+  }
+
+  exportXlsx(): Blob {
+    const buffer = this.xlsx.export(this.engine().serialize());
+    return new Blob([buffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+  }
+
+  async importCsv(file: File): Promise<void> {
+    this.restore(this.csv.import(await file.text(), this.activeSheet().id));
+    this.status.set(`CSV импортирован: ${file.name}`);
+  }
+
+  async importXlsx(file: File): Promise<void> {
+    this.restore(this.xlsx.import(await file.arrayBuffer()));
+    this.status.set(`XLSX импортирован: ${file.name}`);
+  }
+
+  async saveNow(): Promise<void> {
+    await this.repository.save(this.engine().serialize());
+    this.status.set('Workbook сохранён в IndexedDB');
+  }
+
+  setActiveSheet(sheetId: string): void {
+    this.engine().setActiveSheet(sheetId);
+    this.refreshSnapshot(false);
+  }
+
+  addSheet(): void {
+    const id = this.engine().addSheet(`Sheet${this.snapshot().sheets.length + 1}`);
+    this.refreshSnapshot();
+    this.setActiveSheet(id);
+  }
+
+  private async bootstrap(): Promise<void> {
+    this.isLoading.set(true);
+    const workbooks = await this.repository.list();
+    if (workbooks[0]) {
+      this.restore(workbooks[0], false);
+      this.status.set('Восстановлено из IndexedDB');
+    } else {
+      this.seedDemoData();
+      this.refreshSnapshot();
+    }
+    this.isLoading.set(false);
+  }
+
+  private seedDemoData(): void {
+    const sheetId = this.snapshot().activeSheetId;
+    const engine = this.engine();
+    engine.setCellInput(sheetId, 'A1', 'Product');
+    engine.setCellInput(sheetId, 'B1', 'Q1');
+    engine.setCellInput(sheetId, 'C1', 'Q2');
+    engine.setCellInput(sheetId, 'D1', 'Growth');
+    engine.setCellInput(sheetId, 'A2', 'North');
+    engine.setCellInput(sheetId, 'B2', '120');
+    engine.setCellInput(sheetId, 'C2', '145');
+    engine.setCellInput(sheetId, 'D2', '=C2-B2');
+    engine.setCellInput(sheetId, 'A3', 'South');
+    engine.setCellInput(sheetId, 'B3', '98');
+    engine.setCellInput(sheetId, 'C3', '121');
+    engine.setCellInput(sheetId, 'D3', '=C3-B3');
+    engine.setCellInput(sheetId, 'A5', 'Total');
+    engine.setCellInput(sheetId, 'B5', '=SUM(B2:B3)');
+    engine.setCellInput(sheetId, 'C5', '=SUM(C2:C3)');
+    engine.setCellInput(sheetId, 'D5', '=SUM(D2:D3)');
+    engine.setCellInput(sheetId, 'F1', 'Try formulas');
+    engine.setCellInput(sheetId, 'F2', '=AVERAGE(B2:C3)');
+    engine.setCellInput(sheetId, 'F3', '=IF(D5>40,"big","small")');
+  }
+
+  private attachEngine(engine: SpreadsheetEngine): void {
+    engine.subscribe(() => this.refreshSnapshot(false));
+  }
+
+  private refreshSnapshot(autosave = true): void {
+    this.snapshot.set(this.engine().getWorkbookSnapshot());
+    this.editorValue.set(this.activeCell().rawInput);
+    if (autosave) {
+      this.autosave$.next(this.engine().serialize());
+    }
+  }
+
+  private restore(workbook: SerializedWorkbook, autosave = true): void {
+    this.engine().load(workbook);
+    this.refreshSnapshot(autosave);
+  }
+}
+
