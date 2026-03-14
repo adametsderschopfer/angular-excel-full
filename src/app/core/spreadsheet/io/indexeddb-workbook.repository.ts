@@ -6,11 +6,17 @@ const DB_VERSION = 1;
 
 export class IndexedDbWorkbookRepository {
   async save(workbook: SerializedWorkbook): Promise<void> {
+    if (typeof indexedDB === 'undefined') {
+      return;
+    }
     const db = await this.open();
     await requestToPromise(db.transaction(STORE_NAME, 'readwrite').objectStore(STORE_NAME).put(workbook, workbook.id));
   }
 
   async load(workbookId: string): Promise<SerializedWorkbook | null> {
+    if (typeof indexedDB === 'undefined') {
+      return null;
+    }
     const db = await this.open();
     const result = await requestToPromise<SerializedWorkbook | undefined>(
       db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(workbookId),
@@ -19,6 +25,9 @@ export class IndexedDbWorkbookRepository {
   }
 
   async list(): Promise<SerializedWorkbook[]> {
+    if (typeof indexedDB === 'undefined') {
+      return [];
+    }
     const db = await this.open();
     return requestToPromise<SerializedWorkbook[]>(
       db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).getAll(),

@@ -1,0 +1,43 @@
+import { SpreadsheetEngineImpl } from './spreadsheet-engine';
+
+describe('SpreadsheetEngineImpl', () => {
+  it('recalculates dependent cells incrementally', () => {
+    const engine = new SpreadsheetEngineImpl();
+    const sheetId = engine.getWorkbookSnapshot().activeSheetId;
+
+    engine.setCellInput(sheetId, 'A1', '10');
+    engine.setCellInput(sheetId, 'A2', '=A1+5');
+    engine.setCellInput(sheetId, 'A3', '=A2*2');
+
+    expect(engine.getCell(sheetId, 'A3').display).toBe('30');
+
+    engine.setCellInput(sheetId, 'A1', '20');
+    expect(engine.getCell(sheetId, 'A2').display).toBe('25');
+    expect(engine.getCell(sheetId, 'A3').display).toBe('50');
+  });
+
+  it('detects circular references', () => {
+    const engine = new SpreadsheetEngineImpl();
+    const sheetId = engine.getWorkbookSnapshot().activeSheetId;
+
+    engine.setCellInput(sheetId, 'B1', '=B2');
+    engine.setCellInput(sheetId, 'B2', '=B1');
+
+    expect(engine.getCell(sheetId, 'B1').display).toBe('#CIRCULAR!');
+    expect(engine.getCell(sheetId, 'B2').display).toBe('#CIRCULAR!');
+  });
+
+  it('fills formulas with shifted relative references', () => {
+    const engine = new SpreadsheetEngineImpl();
+    const sheetId = engine.getWorkbookSnapshot().activeSheetId;
+
+    engine.setCellInput(sheetId, 'A1', '2');
+    engine.setCellInput(sheetId, 'A2', '3');
+    engine.setCellInput(sheetId, 'B1', '=A1');
+    engine.fillDown(sheetId, 'B1', 'B2');
+
+    expect(engine.getCell(sheetId, 'B2').rawInput).toBe('=A2');
+    expect(engine.getCell(sheetId, 'B2').display).toBe('3');
+  });
+});
+
