@@ -267,6 +267,29 @@ export class SpreadsheetFacade {
     return lines.join('\n');
   }
 
+  async copySelectionToClipboard(): Promise<void> {
+    this.commitPendingEditIfNeeded();
+    const text = this.copySelectionAsTsv();
+    await navigator.clipboard.writeText(text).catch(() => undefined);
+    this.status.set('Диапазон скопирован');
+  }
+
+  async cutSelectionToClipboard(): Promise<void> {
+    await this.copySelectionToClipboard();
+    this.clearSelectionContents();
+    this.status.set('Диапазон вырезан');
+  }
+
+  async pasteFromClipboard(): Promise<void> {
+    this.commitPendingEditIfNeeded();
+    const text = await navigator.clipboard.readText().catch(() => '');
+    if (!text) {
+      return;
+    }
+    this.pasteTsv(text);
+    this.status.set('Данные вставлены из буфера');
+  }
+
   applyStyleToSelection(patch: CellStylePatch): void {
     const range = this.selection.normalized();
     const before = this.engine().serialize();
@@ -296,6 +319,45 @@ export class SpreadsheetFacade {
     const after = this.engine().serialize();
     this.history.record({
       label: 'Очистка диапазона',
+      undo: () => this.restore(before, false),
+      redo: () => this.restore(after, false),
+    });
+    this.refreshSummary();
+  }
+
+  clearSelectionFormats(): void {
+    const range = this.selection.normalized();
+    const before = this.engine().serialize();
+    this.engine().clearRangeStyles(
+      this.activeSheet().id,
+      formatCellAddress(range.startRow, range.startCol),
+      formatCellAddress(range.endRow, range.endCol),
+    );
+    const after = this.engine().serialize();
+    this.history.record({
+      label: 'Очистка форматов',
+      undo: () => this.restore(before, false),
+      redo: () => this.restore(after, false),
+    });
+    this.refreshSummary();
+  }
+
+  clearSelectionAll(): void {
+    const range = this.selection.normalized();
+    const before = this.engine().serialize();
+    this.engine().clearRangeContents(
+      this.activeSheet().id,
+      formatCellAddress(range.startRow, range.startCol),
+      formatCellAddress(range.endRow, range.endCol),
+    );
+    this.engine().clearRangeStyles(
+      this.activeSheet().id,
+      formatCellAddress(range.startRow, range.startCol),
+      formatCellAddress(range.endRow, range.endCol),
+    );
+    const after = this.engine().serialize();
+    this.history.record({
+      label: 'Полная очистка диапазона',
       undo: () => this.restore(before, false),
       redo: () => this.restore(after, false),
     });

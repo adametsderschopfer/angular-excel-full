@@ -59,6 +59,7 @@ export interface SpreadsheetEngine {
     endAddress: string,
     patch: CellStylePatch,
   ): EngineBatchResult;
+  clearRangeStyles(sheetId: WorksheetId, startAddress: string, endAddress: string): EngineBatchResult;
   clearRangeContents(sheetId: WorksheetId, startAddress: string, endAddress: string): EngineBatchResult;
   autofillRange(
     sheetId: WorksheetId,
@@ -192,6 +193,36 @@ export class SpreadsheetEngineImpl implements SpreadsheetEngine {
       const existing = this.worksheetStore.ensureCell(sheet, coordinate.row, coordinate.col);
       existing.styleId = this.resolveStyleId(existing.styleId, patch);
       this.worksheetStore.upsertCell(sheet, existing);
+      changedCells.push(formatCellAddress(coordinate.row, coordinate.col));
+      changeCount += 1;
+    }
+
+    this.emit({ type: 'cellsChanged', sheetId, changedCells });
+    this.touchMetadata();
+    return { changeCount, recalc: { recalculated: [], cycles: [] } };
+  }
+
+  clearRangeStyles(sheetId: WorksheetId, startAddress: string, endAddress: string): EngineBatchResult {
+    const sheet = this.mustGetSheet(sheetId);
+    const start = parseCellAddress(startAddress);
+    const end = parseCellAddress(endAddress);
+    const changedCells: string[] = [];
+    let changeCount = 0;
+
+    for (const coordinate of iterateRange(start, end)) {
+      const existing = this.worksheetStore.getCell(sheet, coordinate.row, coordinate.col);
+      if (!existing) {
+        continue;
+      }
+
+      existing.styleId = undefined;
+      if (existing.rawInput.trim() === '') {
+        this.worksheetStore.removeCell(sheet, coordinate.row, coordinate.col);
+        this.graph.removeNode(this.toNodeKey(sheetId, coordinate.row, coordinate.col));
+      } else {
+        this.worksheetStore.upsertCell(sheet, existing);
+      }
+
       changedCells.push(formatCellAddress(coordinate.row, coordinate.col));
       changeCount += 1;
     }
@@ -877,7 +908,25 @@ function formatNumberValue(value: number, numberFormat: NonNullable<CellStyle['n
 
 function normalizeStyle(style: CellStyle): CellStyle {
   const normalized = Object.entries(style).filter(([, value]) => value !== undefined && value !== null);
-  return Object.fromEntries(normalized) as CellStyle;
+  const result = Object.fromEntries(normalized) as CellStyle;
+
+  if (result.fontWeight === 'normal') {
+    delete result.fontWeight;
+  }
+  if (result.italic === false) {
+    delete result.italic;
+  }
+  if (result.underline === false) {
+    delete result.underline;
+  }
+  if (result.wrapText === false) {
+    delete result.wrapText;
+  }
+  if (result.border && Object.values(result.border).every((value) => !value)) {
+    delete result.border;
+  }
+
+  return result;
 }
 
 function stableStyleKey(style: CellStyle): string {

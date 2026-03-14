@@ -205,6 +205,7 @@ export interface CellStyle {
   fontWeight?: 'normal' | 'bold';
   italic?: boolean;
   underline?: boolean;
+  wrapText?: boolean;
   textAlign?: 'left' | 'center' | 'right';
   verticalAlign?: 'top' | 'middle' | 'bottom';
   color?: string;

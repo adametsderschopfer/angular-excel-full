@@ -53,4 +53,24 @@ describe('SpreadsheetEngineImpl', () => {
     engine.setCellInput(sheetId, 'C2', '10');
     expect(engine.getCell(sheetId, 'D1').display).toBe('14');
   });
+
+  it('clears formats without removing cell values', () => {
+    const engine = new SpreadsheetEngineImpl();
+    const sheetId = engine.getWorkbookSummary().activeSheetId;
+
+    engine.setCellInput(sheetId, 'A1', 'Styled');
+    engine.applyStyleToRange(sheetId, 'A1', 'A1', {
+      fontWeight: 'bold',
+      backgroundColor: '#fff2cc',
+      border: { bottom: '1px solid #b7b7b7' },
+      wrapText: true,
+    });
+
+    engine.clearRangeStyles(sheetId, 'A1', 'A1');
+
+    expect(engine.getCell(sheetId, 'A1').rawInput).toBe('Styled');
+    expect(engine.getCell(sheetId, 'A1').style.fontWeight).toBeUndefined();
+    expect(engine.getCell(sheetId, 'A1').style.border).toBeUndefined();
+    expect(engine.getCell(sheetId, 'A1').style.wrapText).toBeUndefined();
+  });
 });

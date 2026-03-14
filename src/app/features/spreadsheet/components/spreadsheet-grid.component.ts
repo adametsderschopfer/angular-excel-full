@@ -136,10 +136,17 @@ type DragMode = 'selection' | 'fill' | 'col-resize' | 'row-resize' | null;
               [style.font-style]="cell.style.italic ? 'italic' : 'normal'"
               [style.text-decoration]="cell.style.underline ? 'underline' : 'none'"
               [style.text-align]="cell.style.textAlign ?? 'left'"
+              [style.align-items]="cell.style.verticalAlign === 'top' ? 'flex-start' : cell.style.verticalAlign === 'bottom' ? 'flex-end' : 'center'"
               [style.color]="cell.style.color ?? '#111111'"
               [style.background]="cell.style.backgroundColor ?? 'transparent'"
               [style.font-size.px]="cell.style.fontSize ?? 12"
               [style.font-family]="cell.style.fontFamily ?? 'Aptos, Segoe UI, sans-serif'"
+              [style.white-space]="cell.style.wrapText ? 'normal' : 'nowrap'"
+              [style.overflow-wrap]="cell.style.wrapText ? 'anywhere' : 'normal'"
+              [style.border-top]="cell.style.border?.top ?? '0'"
+              [style.border-right]="cell.style.border?.right ?? '0'"
+              [style.border-bottom]="cell.style.border?.bottom ?? '0'"
+              [style.border-left]="cell.style.border?.left ?? '0'"
             >
               {{ cell.display }}
             </div>
